@@ -45,6 +45,7 @@ LATE_DAYS = 45               # kept this long after the window closed without re
 WATCH_AHEAD = 14
 SHOW = 25
 LIST_V = 2
+OLD_H = 3                    # results published longer ago than this arrive without sound
 LIST_WEEKDAY, LIST_TIME = 0, "08:40"
 NEWS_SECONDS, QUOTE_SECONDS = 600, 180
 SHOCK = 0.15
@@ -315,7 +316,7 @@ def merge(st, t, name, filed, evs, cash, out_ids, today):
     ev, news, seen = st["ev"], [], set()
     for k in out_ids:
         if k in ev and ev[k]["t"] == t and ev[k]["filed"] <= filed and not ev[k].get("out"):
-            ev[k]["out"] = filed
+            Readouts._close(st, t, filed, [(k, ev[k])])     # results found in the filing itself
     for e in evs:
         k = e["same"] if e["same"] in ev and ev[e["same"]]["t"] == t and e["same"] not in seen else ""
         if not k:   # the same trial under the same name, or the same drug + disease + window
@@ -363,8 +364,23 @@ AHEAD = re.compile(r"\b(to (present|report|announce|host|share|release|unveil)|a
 def is_result(title, names):
     title = (title or "").replace("’", "'")
     return bool(TRIAL.search(title) and OUTCOME.search(title) and not AHEAD.search(title)
-                and any(len(n) >= 3 and re.search(r"(?<![A-Za-z0-9])" + re.escape(n) + r"(?![A-Za-z0-9])", title, re.I)
-                        for n in names))
+                and any(named(title, n) for n in names))
+
+
+def named(title, n):
+    """n as a word of its own; "TARA-002" does not name TARA (live alert 2026-11-30)."""
+    return len(n) >= 3 and bool(re.search(r"(?<![A-Za-z0-9-])" + re.escape(n) + r"(?![A-Za-z0-9]|-\d)",
+                                          title.replace("\u2019", "'"), re.I))
+
+
+GENERIC_DRUG = {"therapy", "vaccine", "tablet", "tablets", "injection", "inhaled", "capsule", "capsules", "insulin",
+                "chloride", "choline", "sodium", "calcium", "combination", "antibody", "treatment", "topical", "cream"}
+
+
+def specific_names(e):
+    """Words that name this very trial or drug."""
+    out = {d for d in re.findall(r"[A-Za-z0-9-]{6,}", e["drug"]) if d.lower() not in GENERIC_DRUG}
+    return out | ({e["trial"]} if len(e["trial"]) >= 5 and not re.match(r"(?i)phase", e["trial"]) else set())
 
 
 def names_of(t, evs):
@@ -372,9 +388,7 @@ def names_of(t, evs):
     for e in evs:
         w = catalysts.first_word(e.get("name"))
         out |= {w} if len(w) >= 4 else set()
-        out |= {d for d in re.findall(r"[A-Za-z0-9-]{6,}", e["drug"]) if d.lower() not in
-                ("therapy", "vaccine", "tablet", "tablets", "injection", "inhaled", "capsule", "capsules", "insulin")}
-        out |= {e["trial"]} if len(e["trial"]) >= 5 and not re.match(r"(?i)phase", e["trial"]) else set()
+        out |= specific_names(e)
     return out
 
 
@@ -555,10 +569,10 @@ class Readouts:
     def _news(self, names):
         for t, nm in names.items():
             try:
-                for h in self.headlines(t):
-                    if h.get("date") and datetime.now(timezone.utc) - h["date"] < timedelta(hours=12) and is_result(h["title"], nm):
-                        self.q.put(("result", t, h))
-                        break
+                hs = [h for h in self.headlines(t) if h.get("date")
+                      and datetime.now(timezone.utc) - h["date"] < timedelta(hours=12) and is_result(h["title"], nm)]
+                for h in sorted(hs, key=lambda h: h["date"])[:6]:
+                    self.q.put(("result", t, h))
             except Exception as e:
                 log.info("Readouts: headlines unavailable (%s)", type(e).__name__)
             time.sleep(0.2)
@@ -583,6 +597,8 @@ class Readouts:
             st.setdefault(k, v)
         now = now or extras.local_now()
         today = now.date()
+        if st.get("fix") != 1:      # rows made by price jumps before the rule above
+            st["rows"], st["fix"] = [x for x in st["rows"] if x.get("kind") != "shock"], 1
         changed = self._drain(st, today)
         for k in [k for k, e in st["ev"].items() if (today - _d(e["out"] if e.get("out") else e["b"])).days > LATE_DAYS]:
             del st["ev"][k]
@@ -602,12 +618,13 @@ class Readouts:
             self._bg("enrich", 300, self._enrich,
                      {t: names_of(t, [e for e in st["ev"].values() if e["t"] == t]) for t in need})
         opened = [e for e in st["ev"].values() if watched(e, today) and size_ok(st["x"].get(e["t"]))
-                  and e["t"] not in self.watch and (st["told"].get(e["t"]) or "") != day]
+                  and e["t"] not in self.watch]
         act = sorted({e["t"] for e in opened}, key=lambda t: min(e["b"] for e in opened if e["t"] == t))[:MAX_WATCH]
         if not st.get("listed_once"):
             act = []                      # first run: only learn what is out there
-        if act and _market_awake():
-            self._bg("quote", QUOTE_SECONDS, self._prices, act)
+        quiet = [t for t in act if st["told"].get(t) != day]
+        if quiet and _market_awake():
+            self._bg("quote", QUOTE_SECONDS, self._prices, quiet)
         if act:
             self._bg("news", NEWS_SECONDS, self._news, {t: names_of(t, [e for e in opened if e["t"] == t]) for t in act})
         changed |= self._announce(st, today)
@@ -654,13 +671,27 @@ class Readouts:
         kind, t = m[0], m[1]
         day = today.isoformat()
         evs = [(k, e) for k, e in st["ev"].items() if e["t"] == t and watched(e, today)]
-        if st["told"].get(t) == day or not evs:
+        if not evs:
+            return
+        hit = []
+        age = 0.0
+        if kind == "result":
+            # the event is over only if the headline names its trial or drug, and only one open event fits
+            hit = [(k, e) for k, e in evs if any(named(m[2]["title"], n) for n in specific_names(e))]
+            hit = hit if len(hit) == 1 else []
+            if m[2].get("date"):
+                age = (datetime.now(timezone.utc) - m[2]["date"]).total_seconds() / 3600
+        if st["told"].get(t) == day:
+            self._close(st, t, day, hit)
             return
         x = st["x"].get(t, {})
         lines = [f"🧬🚨 <b>${html.escape(t)}</b> "]
         if kind == "result":
             link = m[2].get("link", "")
-            lines[0] += "trial results look OUT"
+            lines[0] += "trial results look OUT" if hit else "trial news (maybe another trial than the one awaited)"
+            if age >= OLD_H:
+                lines[0] = lines[0].replace("\U0001f6a8", "\u23f0", 1)
+                lines.append(f"\u23f0 Published {age:.0f}h ago \u2014 the market already knows")
             lines.append(html.escape(m[2]["title"][:220]) +
                          (f' <a href="{html.escape(link)}">Read</a>' if link.startswith("https:") else ""))
         else:
@@ -675,18 +706,20 @@ class Readouts:
         for _, e in evs[:4]:
             lines += event_lines(e, x, today, self.watch)
         lines.append("<i>The price has usually moved already. Trial results can also reverse the same day. Not advice.</i>")
-        if not self.send("\n".join(lines), False):
+        if not self.send("\n".join(lines), age >= OLD_H):
             return
         st["told"][t] = day
         st["told"] = dict(sorted(st["told"].items(), key=lambda kv: kv[1])[-300:])
         log.info("Readouts: loud alert sent")
-        # A headline about the results closes the event only when it is the single one open: which of several trials
-        # it was is left to the next SEC filing. A price jump alone closes nothing.
-        if kind == "result" and len(evs) == 1:
-            st["ev"][evs[0][0]]["out"] = day
-        first = next((e for _, e in evs if e.get("px0")), {})
-        st["rows"] = (st["rows"] + [{"t": t, "day": day, "kind": kind, "px0": first.get("px0"), "xbi0": first.get("xbi0"),
-                                     "listed": first.get("listed"), "stars": len(stars(evs[0][1], x))}])[-400:]
+        self._close(st, t, day, hit)
+
+    @staticmethod
+    def _close(st, t, day, hit):
+        """Diary row + event over. A price jump alone does neither (TARA 2026-11-30: +16% on other news)."""
+        for k, e in hit:
+            e["out"] = day
+            st["rows"] = (st.get("rows", []) + [{"t": t, "id": k, "day": day, "kind": "result", "px0": e.get("px0"),
+                                         "xbi0": e.get("xbi0"), "listed": e.get("listed")}])[-400:]
 
     def _announce(self, st, today):
         """🧬🆕 / 🧬📅 for stocks like SMMT, once their size is known. One message for all of them."""
