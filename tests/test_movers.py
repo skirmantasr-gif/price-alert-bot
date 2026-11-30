@@ -56,9 +56,9 @@ class CloseReport(unittest.TestCase):
                 mock.patch.object(movers, "nasdaq_rows", lambda: rows), \
                 mock.patch.object(movers, "quotes_all", lambda syms, pause=0: {s: live[s] for s in syms if s in live}), \
                 mock.patch.object(movers, "features", lambda s, d: {"vr": 3.0, "gap": 10.0} if s == "UP1" else {}), \
-                mock.patch.object(movers, "headlines", lambda s, since: []), \
+                mock.patch.object(movers, "headlines", lambda s, since, extra=(): []), \
                 mock.patch.object(movers.impact, "ai_enabled", lambda: ai is not None), \
-                mock.patch.object(movers, "explain", lambda m: ai or {}), \
+                mock.patch.object(movers, "explain", lambda m, market=None: ai or {}), \
                 mock.patch.object(movers.time, "sleep", lambda x: None):
             res = w._close_job(DAY, {"DN1": {}}, {"UP1": [15.0, 1, "up"]}, ["OLD"])
             w._finish_close(mv, res, {})
