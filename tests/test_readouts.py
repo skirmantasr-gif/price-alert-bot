@@ -124,7 +124,7 @@ class Flow(unittest.TestCase):
                             enrich=lambda t: {"px": 150.0, "hi": 160.0, "cap": 4e9})
         self.w._bg = lambda *a: False
         self.st = {"_readouts": {"ev": {"r1": ev()}, "x": {"SMMT": {"px": 10.6, "hi": 29.2, "cap": 4e9, "at": "2026-11-30"}},
-                                 "n": 1, "scanned": "2026-11-30", "enriched": "2026-11-30", "settled": "2026-11-30"}}
+                                 "n": 1, "lv": R.LIST_V, "scanned": "2026-11-30", "enriched": "2026-11-30", "settled": "2026-11-30"}}
         self.now = datetime(2026, 11, 30, 21, 0)
 
     def r(self):
@@ -251,6 +251,34 @@ class Scan(unittest.TestCase):
             self.assertEqual(len(asked), 1)
         finally:
             R.time.sleep = real
+
+    def test_first_list_mistakes(self):
+        for tr in ("Phase 2 two-year long-term safety study", "FOS open-label long-term safety extensio",
+                   "ARCHER II sub-studies", "SIERRA1 Phase 1b cohort 1"):
+            self.assertFalse(R.similar(ev(trial=tr), DAY), tr)
+            self.assertFalse(R.watched(ev(trial=tr), DAY), tr)
+        for tr in ("Phase 1/2 TRAIL", "ATMOSPHERE pivotal trial", "upLIFT", "X-NOVA2"):
+            self.assertTrue(R.similar(ev(trial=tr), DAY), tr)
+        self.assertEqual(R.when_text(ev(when="interim analysis of PREVAIL data in the fourth quarter of 20")), "Oct\u2013Dec 2026")
+        rows = [("1", ev(t="OUT"), {"cap": 1e9, "res": ["x", "2026-11-30"]}),
+                ("2", ev(t="PTWO", phase="2", pivotal=False), {"cap": 1e9, "cash": 9e8}), ("3", ev(t="LATE", rival=""), {"cap": 1e9})]
+        m = R.list_message(rows, [], DAY)
+        self.assertLess(m.index("$LATE"), m.index("$PTWO"))
+        self.assertLess(m.index("$PTWO"), m.index("$OUT"))
+
+    def test_corrected_list_once(self):
+        sent = []
+        w = R.Readouts(lambda m, silent=None: sent.append(m) or True, enrich=lambda t: {"px": 150.0})
+        w._bg = lambda *a: False
+        st = {"_readouts": {"ev": {"r1": ev(px0=9.9), "r2": ev(t="OLDX", trial="long-term safety", px0=5)},
+                            "x": {"SMMT": {"px": 10.6, "cap": 4e9, "at": "2026-11-30"}}, "listed_once": True, "week": "2026-W49",
+                            "scanned": "2026-11-30", "enriched": "2026-11-30", "settled": "2026-11-30"}}
+        for _ in range(2):
+            w.check(st, datetime(2026, 11, 30, 21, 0))
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Corrected", sent[0])
+        self.assertEqual(st["_readouts"]["ev"]["r1"]["px0"], 9.9)
+        self.assertNotIn("px0", st["_readouts"]["ev"]["r2"])
 
     def test_maybe_already_out(self):
         x = {"cap": 1e9, "res": ["Summit trial met its endpoint", "2026-11-30"]}
