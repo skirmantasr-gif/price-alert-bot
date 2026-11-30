@@ -45,6 +45,7 @@ LATE_DAYS = 45               # kept this long after the window closed without re
 WATCH_AHEAD = 14
 SHOW = 25
 LIST_V = 2
+BRIEF_DAYS, BRIEF_TIME = 2, "08:45"
 OLD_H = 3                    # results published longer ago than this arrive without sound
 LIST_WEEKDAY, LIST_TIME = 0, "08:40"
 NEWS_SECONDS, QUOTE_SECONDS = 600, 180
@@ -61,6 +62,12 @@ _MONTHS = (r"(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|A
 # ---------------------------------------------------------------- time windows
 def _span(y, m1, m2):
     return date(y, m1, 1), date(y, m2, calendar.monthrange(y, m2)[1])
+
+
+def _part(word, y, m):
+    a, b = _span(y, m, m)
+    d = {"early": (1, 12), "mid": (10, 20), "late": (20, b.day)}[word.lower()]
+    return date(y, m, d[0]), date(y, m, d[1])
 
 
 def _yr(s):
@@ -97,6 +104,7 @@ def parse_window(text, filed):
     take(r"\b" + _MONTHS + r"\.? (\d{1,2})(?:st|nd|rd|th)?,? (20\d\d)\b",
          lambda m: (date(int(m[3]), _MON[m[1][:3].lower()], int(m[2])),) * 2)
     # "late fourth quarter of 2026 or early first quarter of 2027": the ordinal words decide
+    take(r"\b(early|mid|late)[ -]+" + _MONTHS + r"\.?(?:,| of)? (20\d\d)\b", lambda m: _part(m[1], int(m[3]), _MON[m[2][:3].lower()]))
     take(r"\b(first|second|third|fourth|1st|2nd|3rd|4th)[ -]quarter" + _YEAR, lambda m: quarter(_ORD[m[1].lower()], int(m[2])))
     take(r"\b(first|second|1st|2nd)[ -]half" + _YEAR, lambda m: half(_ORD[m[1].lower()], int(m[2])))
     take(r"\bQ([1-4])[ ,']*(20\d\d|\d\d)\b", lambda m: quarter(int(m[1]), _yr(m[2])))
@@ -421,6 +429,92 @@ def moves(symbols, get=None, now=None):
     return out
 
 
+# ---------------------------------------------------------------- 🧬 every 2 days: the closest ones + chance to rise
+# Owner 2026-11-30: "update every 2 days with potential percentage how likely it will rise, only the closest ones".
+# chance = P(trial works) x P(stock rises | works) + P(fails) x P(stock rises | fails)
+# P(works): phase III success 2011-2020 by disease area (BIO / Informa / QLS report, page 7).
+# P(rises | ...): own study of first phase 3 / pivotal results, Dec 2023 - Nov 2026, $1M+ traded a day, reaction day:
+#   good 44 of 57 rose, bad 0 of 8 (+1/+2 smoothing). The sample has far too few failures (and dead stocks are missing),
+#   so its raw "66% rose" is NOT used. Trading volume, run-up etc. showed no reliable difference -> not used either.
+POS = {"hematology": .768, "metabolic": .636, "infectious disease": .640, "eye": .512, "autoimmune": .653, "allergy": .647,
+       "gastro": .571, "respiratory": .645, "psychiatry": .563, "endocrine": .662, "neurology": .531, "cancer": .477,
+       "heart": .552, "urology": .692, "other": .600, "average": .578}
+UP_GOOD, UP_BAD = 44 / 57, 1 / 10
+AREAS = (      # first match wins
+    ("cancer", r"cancer|carcinoma|lymphoma|leuk|myeloma|tumou?rs?\b(?! hyperinsulinism)|sarcoma|melanoma|glioma|NSCLC|neoplas|AML\b|metasta"),
+    ("eye", r"macular|retin|\beyes?\b|ocular|ophthal|AMD\b|uve|glaucoma|presbyop|geographic atrophy|keratitis|blephar"),
+    ("autoimmune", r"psoria|arthritis|crohn|colitis|multiple sclerosis|lupus|myasthenia|eczema|atopic derm|hidradenitis|"
+                   r"alopecia|vitiligo|\bMS\b|autoimmun|sjogren|scleroderma|pemphig|prurigo"),
+    ("psychiatry", r"depress|schizo|bipolar|anxiety|ADHD|PTSD|psychos|addict|\bMDD\b"),
+    ("neurology", r"alzheim|parkinson|epilep|seizure|ALS\b|amyotrophic|stroke|migraine|neuropath|pain\b|huntington|"
+                  r"narcolep|autism|spinal muscular|ataxia|dystroph|duchenne|\bDMD\b|neuro"),
+    ("infectious disease", r"hepatitis|\bHIV|infect|virus|viral|bacter|RSV|influenza|covid|fung|malaria|sepsis"),
+    ("hematology", r"anemia|hemophil|sickle|thalass|thrombocyt|willebrand|neutropen|hemato"),
+    ("allergy", r"allerg|urticaria|anaphyl"),
+    ("respiratory", r"asthma|COPD|pulmonary|lung|cystic fibrosis|bronch|emphysema|apnea|cough"),
+    ("heart", r"cardi|heart|hypertens|MACE|cholesterol|LDL|lipid|athero|vascular|coronary|HFpEF|amyloidosis"),
+    ("endocrine", r"diabet|thyroid|cushing|acromeg|growth hormone|adrenal|hyperinsulin|hypoglyc|endocrin|hypogonad|parathyroid"),
+    ("gastro", r"gastro|esophag|bowel|constipat|reflux|pancreatitis|\bGERD|intestin|MASH|NASH|steatohepat|liver|cholang"),
+    ("metabolic", r"obes|metabol|gout|phenylketon|fabry|pompe|gaucher|porphyr|lysosom|weight"),
+    ("urology", r"bladder|urin|prostat|erectile|kidney stone"))
+
+
+def area(disease):
+    return next((a for a, rx in AREAS if re.search(rx, disease or "", re.I)), "average")
+
+
+def chance(e):
+    p = POS[area(e["disease"])]
+    return p * UP_GOOD + (1 - p) * UP_BAD
+
+
+def closest(st, today, n=8):
+    """One row per stock: first results of a phase 3 trial of its main drug, soonest first; narrow dates before wide."""
+    best = {}
+    for k, e in st["ev"].items():
+        x = st["x"].get(e["t"], {})
+        if (not similar(e, today) or not size_ok(x) or not e["lead"] or e["phase"] not in ("3", "2/3") or maybe_out(e, x)
+                or re.search(r"completion", e["when"], re.I) or _d(e["b"]) < today - timedelta(days=14)):
+            continue
+        key = (e["b"], (_d(e["b"]) - _d(e["a"])).days)
+        if e["t"] not in best or key < best[e["t"]][0]:
+            best[e["t"]] = (key, k, e, x)
+    rows, drug = [], {}
+    for key, k, e, x in best.values():     # a partner with the same drug (LGND / RZLT): only the smaller company
+        d = _norm(e["drug"]).split()[0] if e["drug"] else k
+        if d not in drug or x["cap"] < drug[d][3]["cap"]:
+            drug[d] = (key, k, e, x)
+    rows = sorted(drug.values(), key=lambda r: (r[0], r[2]["t"]))
+    return [(k, e, x) for _, k, e, x in rows[:n]]
+
+
+def score_line(rows):
+    d = [r for r in rows if r.get("p") and r.get("react") is not None]
+    if not d:
+        return "🎯 Not scored yet: no results so far. Treat the % as a rough guide."
+    up = sum(r["react"] > 0 for r in d)
+    br = sum((r["p"] - (r["react"] > 0)) ** 2 for r in d) / len(d)
+    return (f"🎯 Scored: {len(d)} results, {up} rose ({up / len(d):.0%}); the bot had said {sum(r['p'] for r in d) / len(d):.0%} "
+            f"on average. Error {br:.2f} (a coin flip = 0.25)" + (" — too few to judge" if len(d) < 30 else ""))
+
+
+def brief_message(rows, diary, today):
+    if not rows:
+        return ""
+    out = [f"🧬🎯 <b>Closest trial results</b> ({len(rows)}) — chance the stock RISES when they come"]
+    for _, e, x in rows:
+        a, p = area(e["disease"]), chance(e)
+        late = " ⌛ overdue" if _d(e["b"]) < today else ""
+        out.append(f"• <b>${html.escape(e['t'])}</b> {_usd(x['cap'])} · <b>{html.escape(when_text(e))}</b>{late} · "
+                   f"rise <b>~{5 * round(p * 20)}%</b> / fall ~{100 - 5 * round(p * 20)}%")
+        out.append(f"  {label(e)} <i>({a} trials: {POS[a]:.0%} work)</i>")
+    out += ["Past cases — trial worked (57): 77% rose, middle +8%, half between 0% and +37%. Failed (only 8): none rose, middle −75%.",
+            score_line(diary),
+            "<i>Rough: ±10 points at least, from disease averages (2011–2020) and 65 past reactions; knows nothing about "
+            "this drug. A big fall can cost more than a rise earns. Not advice.</i>"]
+    return "\n".join(out)
+
+
 # ---------------------------------------------------------------- the watch
 class Readouts:
     def __init__(self, send, tickers=(), sec=None, asker=None, headlines=None, mover=None, enrich=None):
@@ -597,8 +691,14 @@ class Readouts:
             st.setdefault(k, v)
         now = now or extras.local_now()
         today = now.date()
-        if st.get("fix") != 1:      # rows made by price jumps before the rule above
-            st["rows"], st["fix"] = [x for x in st["rows"] if x.get("kind") != "shock"], 1
+        if st.get("fix") not in (1, 2):      # rows made by price jumps before the rule above
+            st["rows"] = [x for x in st["rows"] if x.get("kind") != "shock"]
+        if st.get("fix") != 2:               # "mid-December" is now 10-20 December
+            st["fix"] = 2
+            for e in st["ev"].values():
+                w = parse_window(e["when"], _d(e["filed"]))
+                if w and re.search(r"(?i)\b(early|mid|late)[ -]", e["when"]) and w[0].isoformat() >= e["a"] and w[1].isoformat() <= e["b"]:
+                    e["a"], e["b"] = w[0].isoformat(), w[1].isoformat()
         changed = self._drain(st, today)
         for k in [k for k, e in st["ev"].items() if (today - _d(e["out"] if e.get("out") else e["b"])).days > LATE_DAYS]:
             del st["ev"][k]
@@ -630,7 +730,24 @@ class Readouts:
         changed |= self._announce(st, today)
         changed |= self._list(st, now)
         changed |= self._settle(st, today)
+        changed |= self._brief(st, now)
         return changed
+
+    def _brief(self, st, now):
+        today, last = now.date(), st.get("brief")
+        if not st.get("listed_once") or (last and ((today - _d(last)).days < BRIEF_DAYS or now.strftime("%H:%M") < BRIEF_TIME)):
+            return False
+        rows = closest(st, today)
+        if any(st["x"].get(e["t"], {}).get("at") != today.isoformat() for _, e, _ in rows):
+            return False                  # prices / news check of today not in yet
+        text = brief_message(rows, st["rows"], today)
+        if text and not self.send(text, True):
+            return False
+        for _, e, _ in rows:
+            e.setdefault("p", round(chance(e), 3))     # the first number given is the one that gets scored
+        st["brief"] = today.isoformat()
+        log.info("Readouts: 2-day update sent (%d)", len(rows))
+        return True
 
     def _drain(self, st, today):
         changed = False
@@ -718,7 +835,7 @@ class Readouts:
         """Diary row + event over. A price jump alone does neither (TARA 2026-11-30: +16% on other news)."""
         for k, e in hit:
             e["out"] = day
-            st["rows"] = (st.get("rows", []) + [{"t": t, "id": k, "day": day, "kind": "result", "px0": e.get("px0"),
+            st["rows"] = (st.get("rows", []) + [{"t": t, "id": k, "day": day, "kind": "result", "px0": e.get("px0"), "p": e.get("p"),
                                          "xbi0": e.get("xbi0"), "listed": e.get("listed")}])[-400:]
 
     def _announce(self, st, today):
@@ -803,6 +920,11 @@ class Readouts:
                     return next((v for ts, v in zip(c["timestamp"], c["indicators"]["quote"][0]["close"])
                                  if v and r["day"] < datetime.fromtimestamp(ts, timezone.utc).date().isoformat() < day), None)
                 r["px1"], r["xbi1"] = close(r["t"]), close("XBI")
+                c = movers.chart(r["t"], "3mo")
+                before = [v for ts, v in zip(c["timestamp"], c["indicators"]["quote"][0]["close"])
+                          if v and datetime.fromtimestamp(ts, timezone.utc).date().isoformat() < r["day"]]
+                if before and r["px1"]:
+                    r["react"] = round(r["px1"] / before[-1] - 1, 4)
             except Exception as e:
                 log.info("Readouts: close unavailable (%s)", type(e).__name__)
         return True
