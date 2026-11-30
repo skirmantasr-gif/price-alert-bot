@@ -528,7 +528,7 @@ _NAME_SKIP = {"inc", "corp", "corporation", "ltd", "plc", "holdings", "the", "co
 
 def mentions(text, t, name):
     # Ticker: 3+ letters as a word; 1-2 letters only written as $BW / (BW) / NYSE: BW ("BW LPG" is another company).
-    tick = (r"(?<![A-Za-z$])\$?" + re.escape(t) + r"(?![A-Za-z])" if len(t) >= 3 else
+    tick = (r"(?<![A-Za-z$])(?<!\w-)\$?" + re.escape(t) + r"(?![A-Za-z])" if len(t) >= 3 else
             r"(\$" + re.escape(t) + r"|\(" + re.escape(t) + r"\)|(NYSE|NASDAQ|Nasdaq)(:|\s)\s*" + re.escape(t) + r")(?![A-Za-z])")
     if re.search(tick, text):
         return True
@@ -554,7 +554,7 @@ def in_title(title, t, name):
     """The company itself is named in the headline (stricter than mentions()). A name with one distinctive
     word must look like the company: "Wendy's", "Omnicom Group", "Bandwidth Inc", or the word opening the
     headline; not "Memory Bandwidth," / "Daraxonrasib Journey From" / "Versus Surgery" (2026-11-15 noise)."""
-    tick = (r"(?<![A-Za-z$])\$?" + re.escape(t) + r"(?![A-Za-z])" if len(t) >= 3 else
+    tick = (r"(?<![A-Za-z$])(?<!\w-)\$?" + re.escape(t) + r"(?![A-Za-z])" if len(t) >= 3 else
             r"(\$" + re.escape(t) + r"|\(" + re.escape(t) + r"\)|(NYSE|NASDAQ|Nasdaq)(:|\s)\s*" + re.escape(t) + r")(?![A-Za-z])")
     for m in re.finditer(tick, title):
         # "WEN Acquisition Corp" is a SPAC (WENN), not Wendy's ($WEN): a bare ticker followed by a
@@ -577,6 +577,9 @@ def in_title(title, t, name):
         return mentions(title, t, name)
     w = words[0]
     i = toks.index(w)
+    # "Wendy's" is the name; "Wendy Staudt - President" is a person (2026-11-30 noise)
+    if re.search(re.escape(w) + r"['\u2019]s\b", name or ""):
+        return bool(re.search(r"(?<![\w-])" + re.escape(w) + r"['\u2019]?s\b", title, re.I))
     nxt = toks[i + 1] if i + 1 < len(toks) and toks[i + 1].lower() not in _LEGAL else None
     after = r"(['\u2019]s\b|\s+(Inc|Corp|Ltd|Co|plc)\b|\s*\(" + (r"|\s+" + re.escape(nxt) + r"\b" if nxt else "") + ")"
     return bool(re.search(r"(?<![\w-])" + re.escape(w) + after, title, re.I)

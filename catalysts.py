@@ -345,6 +345,14 @@ MISSED_RE = re.compile(r"will not (be able to )?(meet|take action|act)|unable to
                        r"\bFDA (extends|extended)\b[\w\s'’-]{0,30}?\b(review|PDUFA|goal|action|timeline)|"
                        r"\b(review|PDUFA|goal date|action date)( timeline| date| period)? (is |was |has been )?"
                        r"(extended|delayed|pushed back)\b|\breview extension\b", re.I)
+# 2026-11-30 check: VRTX kept its Nov 30 date through "FDA Pushes Kidney Drug Decision to 2027" / "PDUFA extension".
+# Looser news wording, so stricter rules (mark_missed): the company must be named, no rival / hypothetical wording,
+# and only its nearest undecided date is marked.
+PUSHED_RE = re.compile(r"\bFDA (pushes|pushed|pushing)\b[^.;]{0,60}?\b(decision|review|PDUFA|action date|goal date)\b"
+                       r"[^.;]{0,30}?\b(to|into|until|back)\b|"
+                       r"\bPDUFA( date| goal date)? extension\b|"
+                       r"\bFDA\b[^.;]{0,40}?\b(decision|review|approval)\b[^.;]{0,20}?\bpushed (back|to|into)\b", re.I)
+RIVAL_RE = re.compile(r"\b(rivals?|competitors?|real winner|share gains?)\b", re.I)
 MISSED_WINDOW = (-14, 45)    # events from 14 days ago to 45 days ahead can be the one meant
 
 
@@ -352,9 +360,26 @@ def missed_keys(state):
     return ((state.get("_fdacal") or {}).get("missed") or {})
 
 
-def mark_missed(state, t, title, today=None):
+def _pushed(state, t, title, names=None):
+    """'FDA pushes X decision to 2027' naming this company, not a rival's story."""
+    if not PUSHED_RE.search(title) or HYPO_RE.search(title) or RIVAL_RE.search(title):
+        return False
+    evs = list(((state.get("_fdacal") or {}).get("ev") or {}).values())
+    own = list(names or []) + [w for w in (_first(e) for e in evs if e.get("t") == t) if w]
+    others = {w for e in evs if e.get("t") != t for w in (e.get("t"), _first(e)) if w and len(w) >= 3}
+    return _names_in(title, t, own) and not any(_names_in(title, w, []) for w in others - {t, *own})
+
+
+def _first(e):
+    w = (e.get("name") or "").split()
+    return w[0] if w and len(w[0]) >= 4 else ""
+
+
+def mark_missed(state, t, title, today=None, names=None):
     """A headline like 'FDA will not meet the PDUFA date' marks the stock's nearby FDA date(s) as missed."""
-    if not MISSED_RE.search(title or "") or not re.search(r"\bFDA\b|PDUFA|regulat", title or "", re.I):
+    title = title or ""
+    firm = MISSED_RE.search(title) and re.search(r"\bFDA\b|PDUFA|regulat", title, re.I)
+    if not firm and not _pushed(state, t, title, names):
         return False
     today = today or date.today()
     evs = {iso for tt, iso, kind, _ in (state.get("_cal") or []) if kind == "fda" and tt == t}
@@ -362,6 +387,12 @@ def mark_missed(state, t, title, today=None):
     fc = state.setdefault("_fdacal", {"ev": {}, "docs": []})
     m = fc.setdefault("missed", {})
     changed = False
+    if not firm:
+        # one date only: a delay of one drug says nothing about the company's other dates; and if the nearest
+        # one is already marked, the same story again must not move on to the next date
+        near = [iso for iso in evs if f"{t}:{iso}" not in decided_keys(state)
+                and MISSED_WINDOW[0] <= (datetime.strptime(iso, "%Y-%m-%d").date() - today).days <= MISSED_WINDOW[1]]
+        evs = set(sorted(near, key=lambda i: abs((datetime.strptime(i, "%Y-%m-%d").date() - today).days))[:1])
     for iso in evs:
         delta = (datetime.strptime(iso, "%Y-%m-%d").date() - today).days
         k = f"{t}:{iso}"
@@ -439,7 +470,7 @@ def mark_decided(state, t, title, today=None, names=None):
 
 def mark_news(state, t, title, today=None, names=None):
     """Every new headline about a stock: missed date? already decided?"""
-    a = mark_missed(state, t, title, today)
+    a = mark_missed(state, t, title, today, names)
     b = mark_decided(state, t, title, today, names)
     return a or b
 

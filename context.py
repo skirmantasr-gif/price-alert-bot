@@ -178,13 +178,14 @@ def cash_burn(sym):
 
 def short_ratio(sym, days=5):
     """Average share of daily volume that was short sales over the last `days` FINRA files, or None."""
+    import catalysts
     out = []
     d = date.today()
     tries = 0
     while len(out) < days and tries < days + 6:
         d -= timedelta(days=1)
         tries += 1
-        if d.weekday() >= 5:
+        if not catalysts.trading_day(d):     # no FINRA file on weekends / holidays (Nov 26 was retried all day)
             continue
         tab = _cached("finra:" + d.isoformat(), 7 * 86400, lambda d=d: _finra(d))
         if tab and sym in tab:
