@@ -1018,6 +1018,13 @@ def main():
                                               summarize=_filings.summarize, quote=fetch_price)
         except Exception:
             fda_news = catalysts.FdaNewsWatch(send_telegram, TICKERS, quote=fetch_price)
+    trials = None      # 🧬 coming trial results (owner 2026-11-30)
+    if HEARTBEAT_ROLE != "phone":
+        try:
+            import readouts
+            trials = readouts.Readouts(send_telegram, TICKERS) if readouts.Readouts.enabled() else None
+        except ImportError:
+            pass
     preds = (predict.PredictionWatch(lambda text, silent: send_telegram(text, silent, PAPER_CHAT_ID or None))
              if predict and HEARTBEAT_ROLE != "phone" and predict.PredictionWatch.enabled() else None)
     # 💼 real holdings (private file on the server): its own chat if set, else the 🧪 channel
@@ -1088,6 +1095,8 @@ def main():
             checks.append(("Event results", ev_res.check))
         if fda_news:
             checks.append(("FDA news", fda_news.check))
+        if trials:
+            checks.append(("Trial results", trials.check))
         if preds:
             checks.append(("Forecast scoring", preds.check))
         if mkt_odds:
