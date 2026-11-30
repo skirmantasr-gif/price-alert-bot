@@ -488,6 +488,44 @@ def closest(st, today, n=8):
     return [(k, e, x) for _, k, e, x in rows[:n]]
 
 
+# ---- 🔎 "My confidence" (owner 2026-11-30): words from fixed rules, never an invented number
+def conf_date(e, today):
+    """How far to trust the date: narrow window + recent filing. 'high' is left out on purpose: companies slip."""
+    span, age = (_d(e["b"]) - _d(e["a"])).days, (today - _d(e["filed"])).days
+    if _d(e["b"]) < today:
+        return "low", "overdue"
+    if age > 75:
+        return "low", f"said {age} days ago"
+    if span <= 31:
+        return "medium", "month named"
+    return ("medium", "quarter named") if span <= 92 and age <= 35 else ("low", "wide or older date")
+
+
+def conf_rise(e, x, diary):
+    """How far to trust the % itself."""
+    if x.get("cap", 0) > 5e9:
+        return "very low", "large company, this trial may hardly matter"
+    if area(e["disease"]) == "average":
+        return "very low", "disease group unknown"
+    d = [r for r in diary if r.get("p") and r.get("react") is not None]
+    if len(d) >= 30 and sum((r["p"] - (r["react"] > 0)) ** 2 for r in d) / len(d) < 0.23:
+        return "medium", f"{len(d)} results scored, better than a coin flip"
+    return "low", "close to a coin flip, not proven" if len(d) < 30 else "scored no better than a coin flip"
+
+
+def conf_line(*parts):
+    return "  🔎 My confidence: " + " · ".join(f"{what} <b>{lvl}</b> ({html.escape(why)})" for what, (lvl, why) in parts)
+
+
+def conf_alert(kind, hit, title=""):
+    if kind == "shock":
+        return "low", "a price move alone; may be a share sale or other news"
+    if hit and title and not re.search(r"\b(stock|shares?|why|surge|soar|plunge|tumble|jump|fall)\w*", title, re.I):
+        return "high", "the headline names this trial or drug"
+    return ("medium", "names the trial or drug, but it is an article about the stock") if hit else (
+        "low", "does not clearly name the awaited trial")
+
+
 def score_line(rows):
     d = [r for r in rows if r.get("p") and r.get("react") is not None]
     if not d:
@@ -508,6 +546,7 @@ def brief_message(rows, diary, today):
         out.append(f"• <b>${html.escape(e['t'])}</b> {_usd(x['cap'])} · <b>{html.escape(when_text(e))}</b>{late} · "
                    f"rise <b>~{5 * round(p * 20)}%</b> / fall ~{100 - 5 * round(p * 20)}%")
         out.append(f"  {label(e)} <i>({a} trials: {POS[a]:.0%} work)</i>")
+        out.append(conf_line(("date", conf_date(e, today)), ("rise %", conf_rise(e, x, diary))))
     out += ["Past cases — trial worked (57): 77% rose, middle +8%, half between 0% and +37%. Failed (only 8): none rose, middle −75%.",
             score_line(diary),
             "<i>Rough: ±10 points at least, from disease averages (2011–2020) and 65 past reactions; knows nothing about "
@@ -819,6 +858,8 @@ class Readouts:
             fresh = [h for h in heads if h.get("date") and h["date"] >= cut][:2]
             lines += ["📰 " + html.escape(h["title"][:180]) for h in fresh] or [
                 "No headline yet: may be the results, a share sale or something else. Check before acting."]
+        lines.append(conf_line(("these are the awaited results:", conf_alert(
+            kind, hit, m[2].get("title", "") if kind == "result" else ""))).strip())
         lines.append("Was waiting for:")
         for _, e in evs[:4]:
             lines += event_lines(e, x, today, self.watch)
@@ -866,6 +907,7 @@ class Readouts:
             else:
                 word = "⏪ earlier / narrower" if e["b"] <= ob else "⏩ DELAYED"
                 ls[0] = "📅 " + ls[0][2:] + f" (was {html.escape(old)}: {word})"
+            ls.append(conf_line(("date", conf_date(e, today))))
             blocks.append("\n".join(ls))
         st["queue"] = rest
         if blocks and not self.send("🧬 <b>Trial results: new or changed dates</b>\n" + "\n".join(blocks[:15])
@@ -977,6 +1019,7 @@ def list_message(rows, diary, today, watch=()):
            "companies, from SEC filings)"]
     for _, e, x in rows[:SHOW]:
         out += event_lines(e, x, today, watch)
+        out.append(conf_line(("date", conf_date(e, today))))
     if len(rows) > SHOW:
         more = sorted({r[1]["t"] for r in rows[SHOW:]})
         out.append("➕ also: " + ", ".join("$" + html.escape(t) for t in more[:80]) +
