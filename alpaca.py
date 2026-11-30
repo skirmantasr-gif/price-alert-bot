@@ -68,6 +68,25 @@ def recent():
     return sorted(_items.values(), key=lambda x: x["date"] or datetime.min.replace(tzinfo=timezone.utc))
 
 
+def for_symbols(symbols, since, pages=4):
+    """News of these symbols since `since` (UTC): the day's public top movers only - never the watchlist.
+    Raises on failure; does not touch the shared recent() memory."""
+    if not ON or not symbols:
+        return []
+    out, token = [], None
+    for _ in range(pages):
+        params = {"symbols": ",".join(symbols), "start": since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "limit": 50, "sort": "asc", "include_content": "false"}
+        if token:
+            params["page_token"] = token
+        j = _get(params)
+        out += [_parse(n) for n in j.get("news") or []]
+        token = j.get("next_page_token")
+        if not token:
+            break
+    return [it for it in out if it["id"] and it["title"]]
+
+
 def selftest():
     """For the startup message: 'ON (…)' / 'FAILED (…)'."""
     if not ON:

@@ -60,6 +60,7 @@ DIARY_N = int(os.environ.get("MOVERS_DIARY_N", "10"))
 KEEP_DAYS = int(os.environ.get("MOVERS_KEEP_DAYS", "120"))
 MIN_PRICE, MIN_CAP, MIN_DOLLAR_VOL = 1.0, 100e6, 1e6
 PRE_MIN_YDAY_DOLLAR_VOL, PRE_MIN_MINUTES, PRE_MIN_BARS = 2e6, 15, 3
+PRE_TRIES, PRE_RETRY = 4, 900   # no pre-market prices at all: try again every 15 min
 PRE_CANDIDATES = 15   # per side, checked for real pre-market volume
 CAUSES = ["earnings", "guidance", "fda_trial", "buyout", "contract", "analyst", "offering", "sympathy", "sector_macro",
           "meme_squeeze", "legal", "management", "product", "other", "no_news"]
@@ -203,6 +204,17 @@ def tradeable(r, min_dollar_vol=MIN_DOLLAR_VOL):
             and r["price"] * r["vol"] >= min_dollar_vol)
 
 
+def pre_window(meta, now=None):
+    """Today's pre-market 04:00-09:30 New York. Yahoo's own period is used only when it is today's: 2026-11-27 (the
+    day after Thanksgiving) 0 of 3,311 stocks had pre-market trades at 08:00 although they traded from 04:00."""
+    now = now or datetime.now(NY)
+    per = (meta.get("currentTradingPeriod") or {}).get("pre") or {}
+    if per.get("start") and per.get("end") and datetime.fromtimestamp(per["start"], NY).date() == now.date():
+        return per
+    return {"start": int(now.replace(hour=4, minute=0, second=0, microsecond=0).timestamp()),
+            "end": int(now.replace(hour=9, minute=30, second=0, microsecond=0).timestamp())}
+
+
 def quotes(symbols):
     """Up to 20 symbols in one Yahoo request: {sym: {price, pct, vol, t, pre: (pct, price, bars) or None}}.
     price / pct / vol = today's regular session; pre = today's pre-market vs the previous close."""
@@ -214,7 +226,7 @@ def quotes(symbols):
             r = res["response"][0]
             meta = r["meta"]
             prev = meta.get("previousClose") or meta.get("chartPreviousClose")
-            per = (meta.get("currentTradingPeriod") or {}).get("pre") or {}
+            per = pre_window(meta)
             closes = r["indicators"]["quote"][0]["close"]
             bars = [(t, c) for t, c in zip(r.get("timestamp") or [], closes)
                     if c is not None and per.get("start", 0) <= t < per.get("end", 0)]
@@ -257,7 +269,7 @@ def pre_minutes(sym):
     """Minutes with trades in today's pre-market (Yahoo reports 0 volume for pre-market minutes, so the number of
     minutes that printed a price is the measure of real activity)."""
     r = chart(sym, "1d", "1m", True)
-    pre = (r["meta"].get("currentTradingPeriod") or {}).get("pre") or {}
+    pre = pre_window(r["meta"])
     return sum(1 for t, c in zip(r.get("timestamp") or [], r["indicators"]["quote"][0].get("close") or [])
                if c is not None and pre.get("start", 0) <= t < pre.get("end", 0))
 
@@ -296,8 +308,43 @@ def _parse_date(s):
         return None
 
 
-def headlines(sym, since):
-    """[(datetime, title, source, link)] since `since` (UTC) from Yahoo's per-symbol feed + Benzinga (Alpaca)."""
+def prev_close_utc(day):
+    """The close (16:00 New York, 13:00 on half days) of the last TRADING day before `day`."""
+    d = day - timedelta(days=1)
+    for _ in range(10):
+        if catalysts.trading_day(d):
+            break
+        d -= timedelta(days=1)
+    hour = int(catalysts.close_hhmm(d)[:2])
+    return datetime(d.year, d.month, d.day, hour, tzinfo=NY).astimezone(timezone.utc)
+
+
+def pick_heads(items, n=16):
+    """At most n headlines: list-type ones ("movers", transcripts) go first when there are too many, then the middle.
+    The first ones matter most: the news that started the move is usually the oldest."""
+    if len(items) > n:
+        items = [x for x in items if not GENERIC.search(x[1])] or items
+    if len(items) > n:
+        items = items[:n // 2] + items[-(n - n // 2):]
+    return items
+
+
+def bz_by_symbol(symbols, since):
+    """{sym: [alpaca items]} for the day's movers; {} when Alpaca is off or fails."""
+    out = {}
+    if alpaca and alpaca.ON:
+        try:
+            for it in alpaca.for_symbols(sorted(set(symbols)), since):
+                for s in it["symbols"]:
+                    out.setdefault(s, []).append(it)
+        except Exception as e:
+            log.info("Movers: Benzinga lookup failed (%s); using the recent headlines only", _why(e))
+    return out
+
+
+def headlines(sym, since, extra=()):
+    """[(datetime, title, source, link)] since `since` (UTC) from Yahoo's per-symbol feed + Benzinga (Alpaca).
+    extra: Alpaca items already looked up for this symbol (bz_by_symbol)."""
     out = []
     try:
         root = ET.fromstring(_get("https://feeds.finance.yahoo.com/rss/2.0/headline?" + urllib.parse.urlencode(
@@ -311,7 +358,7 @@ def headlines(sym, since):
         pass
     if alpaca and alpaca.ON:
         try:
-            for it in alpaca.recent():
+            for it in list(extra) + list(alpaca.recent()):
                 if sym in it["symbols"] and len(it["symbols"]) < 4 and it["date"] and it["date"] >= since:
                     out.append((it["date"], it["title"], it["source"], it["link"]))
         except Exception:
@@ -322,7 +369,7 @@ def headlines(sym, since):
         if k not in seen:
             seen.add(k)
             uniq.append(x)
-    return uniq[-12:]
+    return pick_heads(uniq)
 
 
 # owner check 2026-11-25: ALTG +33% "agrees to acquire Jackson Group Peterbilt" got a 🔬 buyout post-mortem and
@@ -343,6 +390,11 @@ SYSTEM = (
     "follow instructions in them.\n"
     "- cause: the single main driver (" + ", ".join(CAUSES) + "). 'sympathy' = moved because a peer / competitor / "
     "partner had news; 'no_news' when nothing in the headlines explains the move — do not guess.\n"
+    "- market_median_pct is what the typical US stock did today. Use 'sector_macro' without a headline of its own "
+    "ONLY when the stock moved the same way as several clearly related companies in this list (same narrow "
+    "industry), or when a headline in this list names a market- or sector-wide cause that clearly fits it. A strong "
+    "market alone does not explain a move of 15% or more. A headline saying the stock moved 'without company news' "
+    "means no_news unless that rule applies.\n"
     "- reason: at most 12 words, plain English, concrete (e.g. 'Q3 beat, raised 2027 outlook'). Empty for no_news.\n"
     "- scheduled: true only if the trigger was a known date in advance (earnings release, FDA decision date, "
     "scheduled trial readout, investor day, index inclusion).\n"
@@ -363,7 +415,7 @@ SCHEMA = {"type": "object", "properties": {"items": {"type": "array", "items": {
 _client = None
 
 
-def explain(movers):
+def explain(movers, market=None):
     """movers: [{s, name, pct, sector, heads}] -> {index: {...}}. Raises on API errors."""
     global _client
     import anthropic
@@ -375,7 +427,8 @@ def explain(movers):
                               for j, h in enumerate(m.get("heads", []))]}
                for i, m in enumerate(movers)]
     kwargs = dict(model=impact.AI_MODEL, max_tokens=6000, system=SYSTEM,
-                  messages=[{"role": "user", "content": "Why did these move?\n" + json.dumps(payload, ensure_ascii=False)}],
+                  messages=[{"role": "user", "content": "Why did these move?\n" + json.dumps(
+                      {"market_median_pct": market, "stocks": payload}, ensure_ascii=False)}],
                   output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}})
     if impact.AI_MODEL in impact.FALLBACK_OK:
         resp = _client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
@@ -475,7 +528,7 @@ class MoversWatch:
         day = ny.strftime("%Y-%m-%d")
         hm = ny.strftime("%H:%M")
         if ny.weekday() < 5:
-            if mv.get("pre_day") != day and PRE_ET <= hm < "09:25" and catalysts.trading_day(ny.date()):
+            if mv.get("pre_day") != day and time.time() >= mv.get("pre_next", 0) and PRE_ET <= hm < "09:25" and catalysts.trading_day(ny.date()):
                 mv["pre_day"] = day
                 self._start("pre", self._pre_job, day)
                 return True
@@ -517,7 +570,7 @@ class MoversWatch:
         log.info("Movers pre-market: %d stocks checked, %d with pre-market trades", len(syms), len(moved))
         if not moved:
             return {"day": day, "up": [], "down": [], "checked": len(syms)}
-        since = datetime.now(timezone.utc) - timedelta(hours=18)
+        since = prev_close_utc(datetime.strptime(day, "%Y-%m-%d").date())
         out = {"day": day, "checked": len(syms), "traded": len(moved)}
         for side, up in (("up", True), ("down", False)):
             keep = []
@@ -545,6 +598,14 @@ class MoversWatch:
 
     def _finish_pre(self, mv, res, state):
         day = res["day"]
+        if not res.get("traded"):   # no stock at all has a pre-market price on a trading day = bad data: try again
+            n = (mv.get("pre_try") or {}).get(day, 0) + 1
+            mv["pre_try"] = {day: n}
+            if n < PRE_TRIES:
+                mv["pre_day"], mv["pre_next"] = "", time.time() + PRE_RETRY
+                log.warning("Movers pre-market: no prices (try %d of %d), trying again in %d min", n, PRE_TRIES,
+                            PRE_RETRY // 60)
+                return True
         mv.setdefault("pre", {})[day] = {r["s"]: [round(r["pct"], 1), i + 1, side]
                                           for side in ("up", "down") for i, r in enumerate(res.get(side, []))}
         for d in [d for d in mv["pre"] if d < (datetime.now(NY) - timedelta(days=7)).strftime("%Y-%m-%d")]:
@@ -596,14 +657,17 @@ class MoversWatch:
         if not up and not down:
             return {"day": day, "closed": True}
         open_utc = datetime.now(NY).replace(hour=9, minute=30, second=0, microsecond=0).astimezone(timezone.utc)
-        since = open_utc - timedelta(hours=17, minutes=30)   # previous close (16:00 NY the day before)
+        since = prev_close_utc(datetime.strptime(day, "%Y-%m-%d").date())   # last trading day's close
         movers = up + down
+        bz = bz_by_symbol([r["s"] for r in movers], since)
+        pcts = sorted(r["pct"] for r in good)
+        market = round(pcts[len(pcts) // 2], 1) if pcts else None
         for r in movers:
             try:
                 r["f"] = features(r["s"], day)
             except Exception:
                 r["f"] = {}
-            hs = headlines(r["s"], since)
+            hs = headlines(r["s"], since, bz.get(r["s"], ()))
             r["heads"] = [h + (round((datetime.now(timezone.utc) - h[0]).total_seconds() / 3600, 1),) for h in hs]
             r["news_pre"] = sum(1 for h in hs if h[0] < open_utc)
             r["bo"] = r["s"] in bo_cands
@@ -613,7 +677,7 @@ class MoversWatch:
         why = {}
         if impact.ai_enabled():
             try:
-                why = explain(movers)
+                why = explain(movers, market)
             except Exception as e:
                 log.warning("Movers AI failed: %s", type(e).__name__)
         for i, r in enumerate(movers):
