@@ -339,6 +339,45 @@ class Brief(unittest.TestCase):
         R.Readouts._close(st, "SMMT", "2026-12-07", [("0", st["ev"]["0"])])
         self.assertEqual(st["rows"][0]["p"], st["ev"]["0"]["p"])
 
+class Confidence(unittest.TestCase):
+    def test_date(self):
+        c = lambda **k: R.conf_date(ev(**k), DAY)[0]
+        self.assertEqual(c(a="2026-12-01", b="2026-12-31"), "medium")
+        self.assertEqual(c(), "medium")
+        self.assertEqual(c(filed="2026-10-01"), "low")
+        self.assertEqual(c(filed="2026-08-01", a="2026-12-01", b="2026-12-31"), "low")
+        self.assertEqual(c(a="2026-07-01", b="2026-11-20"), "low")
+        self.assertEqual(c(a="2027-01-01", b="2027-06-30"), "low")
+
+    def test_rise(self):
+        self.assertEqual(R.conf_rise(ev(), {"cap": 1e9}, [])[0], "low")
+        self.assertEqual(R.conf_rise(ev(), {"cap": 7e9}, [])[0], "very low")
+        self.assertEqual(R.conf_rise(ev(disease="odd"), {"cap": 1e9}, [])[0], "very low")
+        good = [{"p": .6, "react": .1}] * 30
+        self.assertEqual(R.conf_rise(ev(), {"cap": 1e9}, good)[0], "medium")
+        self.assertEqual(R.conf_rise(ev(), {"cap": 1e9}, [{"p": .6, "react": -.1}] * 30)[0], "low")
+
+    def test_alert(self):
+        self.assertEqual(R.conf_alert("shock", [])[0], "low")
+        self.assertEqual(R.conf_alert("result", [1], "Summit's HARMONi-3 trial met its endpoint")[0], "high")
+        self.assertEqual(R.conf_alert("result", [1], "Summit stock soars on HARMONi-3 trial results")[0], "medium")
+        self.assertEqual(R.conf_alert("result", [], "Summit trial met its endpoint")[0], "low")
+
+    def test_in_every_message(self):
+        x = {"cap": 1e9, "at": "2026-11-30", "px": 5}
+        for m in (R.brief_message([("1", ev(), x)], [], DAY), R.list_message([("1", ev(), x)], [], DAY)):
+            self.assertIn("My confidence", m)
+        for item in (("shock", "SMMT", .3, 9.0, "regular", []), ("result", "SMMT", {"title": "Summit HARMONi-3 trial met endpoint", "link": ""})):
+            sent = []
+            w = R.Readouts(lambda m, silent=None: sent.append(m) or True)
+            w._loud({"ev": {"r1": ev()}, "x": {"SMMT": x}, "told": {}, "rows": []}, DAY, item)
+            self.assertIn("My confidence", sent[0])
+        sent = []
+        w = R.Readouts(lambda m, silent=None: sent.append(m) or True)
+        w._announce({"ev": {"r1": ev()}, "x": {"SMMT": x}, "queue": [["new", "r1", "", "", ""]]}, DAY)
+        self.assertIn("My confidence", sent[0])
+
+
 class Scan(unittest.TestCase):
     def test_scan_end_to_end(self):
         doc = ("<p>Summit Reports Results.</p><p>" + SMMT + "</p>").encode()
