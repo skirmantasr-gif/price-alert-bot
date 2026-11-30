@@ -32,7 +32,8 @@ class Window(unittest.TestCase):
         for txt, a, b in (("the fourth quarter of 2026", "2026-10-01", "2026-12-31"), ("Q1 2027", "2027-01-01", "2027-03-31"),
                           ("1Q27", "2027-01-01", "2027-03-31"), ("first half of 2027", "2027-01-01", "2027-06-30"),
                           ("2H 2027", "2027-07-01", "2027-12-31"), ("H1 2027", "2027-01-01", "2027-06-30"),
-                          ("December 2026", "2026-12-01", "2026-12-31"), ("mid-December 2026", "2026-12-01", "2026-12-31"),
+                          ("December 2026", "2026-12-01", "2026-12-31"), ("mid-December 2026", "2026-12-10", "2026-12-20"),
+                          ("late January 2027", "2027-01-20", "2027-01-31"),
                           ("by year-end 2026", "2026-10-01", "2026-12-31"), ("the end of 2026", "2026-10-01", "2026-12-31"),
                           ("mid-2027", "2027-05-01", "2027-08-31"), ("early 2027", "2027-01-01", "2027-04-30"),
                           ("January 8, 2027", "2027-01-08", "2027-01-08"), ("by the end of this year", "2026-11-04", "2026-12-31"),
@@ -124,7 +125,7 @@ class Flow(unittest.TestCase):
                             enrich=lambda t: {"px": 150.0, "hi": 160.0, "cap": 4e9})
         self.w._bg = lambda *a: False
         self.st = {"_readouts": {"ev": {"r1": ev()}, "x": {"SMMT": {"px": 10.6, "hi": 29.2, "cap": 4e9, "at": "2026-11-30"}},
-                                 "n": 1, "lv": R.LIST_V, "scanned": "2026-11-30", "enriched": "2026-11-30", "settled": "2026-11-30"}}
+                                 "n": 1, "lv": R.LIST_V, "brief": "2026-12-30", "fix": 2, "scanned": "2026-11-30", "enriched": "2026-11-30", "settled": "2026-11-30"}}
         self.now = datetime(2026, 11, 30, 21, 0)
 
     def r(self):
@@ -250,6 +251,7 @@ class Flow(unittest.TestCase):
         self.assertNotIn("out", self.r()["ev"]["r1"])
 
     def test_old_jump_rows_removed(self):
+        self.r()["fix"] = None
         self.r()["rows"] = [{"t": "TARA", "kind": "shock", "day": "2026-11-30"}, {"t": "PHAT", "kind": "result", "day": "2026-11-30"}]
         self.w.check(self.st, self.now)
         self.assertEqual([x["t"] for x in self.r()["rows"]], ["PHAT"])
@@ -278,6 +280,64 @@ class Flow(unittest.TestCase):
         self.w.check(self.st, self.now)
         json.dumps(self.st)
 
+
+class Brief(unittest.TestCase):
+    X = {"cap": 1e9, "px": 5, "at": "2026-11-30"}
+
+    def st(self, evs):
+        return {"ev": {str(i): e for i, e in enumerate(evs)}, "x": {e["t"]: dict(self.X) for e in evs}, "rows": []}
+
+    def test_area(self):
+        for d, a in (("tumor hyperinsulinism", "endocrine"), ("squamous NSCLC", "cancer"), ("retinitis pigmentosa", "eye"),
+                     ("wet AMD", "eye"), ("relapsing multiple sclerosis", "autoimmune"), ("major depressive disorder", "psychiatry"),
+                     ("MASH", "gastro"), ("acute ischemic stroke", "neurology"), ("chronic hepatitis delta", "infectious disease"),
+                     ("macular edema secondary to inflammation", "eye"), ("cardiovascular disease (MACE)", "heart"),
+                     ("something odd", "average"), ("dry eye disease", "eye"), ("psoriatic arthritis", "autoimmune"),
+                     ("focal epilepsy", "neurology"), ("emphysema", "respiratory"), ("chronic urticaria", "allergy")):
+            self.assertEqual(R.area(d), a, d)
+
+    def test_chance_range(self):
+        for a in R.POS:
+            p = R.POS[a] * R.UP_GOOD + (1 - R.POS[a]) * R.UP_BAD
+            self.assertTrue(0.40 < p < 0.65, a)
+        self.assertGreater(R.chance(ev(disease="hemophilia")), R.chance(ev(disease="breast cancer")))
+
+    def test_closest(self):
+        dec = {"a": "2026-12-01", "b": "2026-12-31"}
+        st = self.st([ev(t="QFOUR", drug="a1"), ev(t="DEC", drug="a2", **dec), ev(t="MID", drug="a3", a="2026-12-10", b="2026-12-20"),
+                      ev(t="TWO", drug="a4", phase="2", **dec), ev(t="SIDE", drug="a5", lead=False, **dec),
+                      ev(t="DONE", drug="a6", when="Primary completion date in Q4 2026", **dec),
+                      ev(t="BIG", drug="a3", **dec), ev(t="DEC", drug="a2", trial="other", a="2027-01-01", b="2027-03-31"),
+                      ev(t="OUT", drug="a8", **dec), ev(t="NEXT", drug="a9", a="2027-01-01", b="2027-03-31")])
+        st["x"]["BIG"]["cap"] = 6e9
+        st["x"]["OUT"]["res"] = ["h", "2026-11-30"]
+        self.assertEqual([e["t"] for _, e, _ in R.closest(st, DAY)], ["MID", "DEC", "QFOUR", "NEXT"])
+        self.assertEqual(len(R.closest(st, DAY, 2)), 2)
+
+    def test_message(self):
+        m = R.brief_message([("1", ev(disease="lung cancer"), self.X)], [], DAY)
+        self.assertIn("rise <b>~40%</b> / fall ~60%", m)
+        self.assertIn("48% work", m)
+        self.assertEqual(R.brief_message([], [], DAY), "")
+        self.assertIn("2 results, 1 rose", R.score_line([{"p": .5, "react": .1}, {"p": .4, "react": -.6}, {"p": None, "react": 1}]))
+
+    def test_every_two_days(self):
+        sent = []
+        w = R.Readouts(lambda m, silent=None: sent.append((m, silent)) or True, enrich=lambda t: {})
+        st = {**self.st([ev()]), "listed_once": True}
+        days = []
+        for d, h in ((30, 21), (30, 22), (1, 9), (2, 8), (2, 9), (3, 9), (4, 9)):
+            now = datetime(2026, 11 if d == 30 else 12, d, h, 0)
+            st["x"]["SMMT"]["at"] = now.date().isoformat()
+            if w._brief(st, now):
+                days.append((d, h))
+        self.assertEqual(days, [(30, 21), (2, 9), (4, 9)])
+        self.assertTrue(all(x[1] is True for x in sent))
+        self.assertEqual(st["ev"]["0"]["p"], round(R.chance(ev()), 3))
+        st["x"]["SMMT"]["at"] = "2026-12-04"
+        self.assertFalse(w._brief(st, datetime(2026, 12, 6, 9)))      # waits for today's prices
+        R.Readouts._close(st, "SMMT", "2026-12-07", [("0", st["ev"]["0"])])
+        self.assertEqual(st["rows"][0]["p"], st["ev"]["0"]["p"])
 
 class Scan(unittest.TestCase):
     def test_scan_end_to_end(self):
@@ -325,7 +385,7 @@ class Scan(unittest.TestCase):
         w = R.Readouts(lambda m, silent=None: sent.append(m) or True, enrich=lambda t: {"px": 150.0})
         w._bg = lambda *a: False
         st = {"_readouts": {"ev": {"r1": ev(px0=9.9), "r2": ev(t="OLDX", trial="long-term safety", px0=5)},
-                            "x": {"SMMT": {"px": 10.6, "cap": 4e9, "at": "2026-11-30"}}, "listed_once": True, "week": "2026-W49",
+                            "x": {"SMMT": {"px": 10.6, "cap": 4e9, "at": "2026-11-30"}}, "listed_once": True, "week": "2026-W49", "brief": "2026-11-30",
                             "scanned": "2026-11-30", "enriched": "2026-11-30", "settled": "2026-11-30"}}
         for _ in range(2):
             w.check(st, datetime(2026, 11, 30, 21, 0))
