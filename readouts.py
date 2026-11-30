@@ -44,6 +44,7 @@ MAX_SPAN = 190
 LATE_DAYS = 45               # kept this long after the window closed without results
 WATCH_AHEAD = 14
 SHOW = 25
+LIST_V = 2
 LIST_WEEKDAY, LIST_TIME = 0, "08:40"
 NEWS_SECONDS, QUOTE_SECONDS = 600, 180
 SHOCK = 0.15
@@ -156,7 +157,7 @@ SYSTEM = (
     "company's drug) whose FIRST efficacy results (topline, primary, interim or final analysis) are still to come and "
     "that has a stated time. Include event-driven trials ('events needed for the primary analysis expected in the "
     "fourth quarter'). Leave out: FDA decisions, filings, enrolment or trial starts, conference talks on results "
-    "already reported, trials whose results one of these filings reports as available, other companies' drugs, follow-up data on trials already read out, phase 1 trials.\n"
+    "already reported, trials whose results one of these filings reports as available, other companies' drugs, follow-up data on trials already read out, long-term / extension / open-label safety studies, conference or meeting presentations, phase 1 trials.\n"
     "- when_quote: the time words copied EXACTLY from the text, e.g. 'fourth quarter of 2026'. Only the words about "
     "when the RESULTS come.\n"
     "- sentence: the sentence that says it, copied EXACTLY (up to 200 characters, start anywhere).\n"
@@ -231,16 +232,36 @@ def _d(s):
     return datetime.strptime(s, "%Y-%m-%d").date()
 
 
+# first real list (2026-11-30): ALMS / RAPP long-term safety extensions and ANNX sub-studies are not first results
+FOLLOW = re.compile(r"\b(long[- ]term|extension|extensio|open[- ]label|OLE|sub-?stud\w*|phase\s*(1|1b|Ib?|1a)\b(?!/)|"
+                    r"follow[- ]?up|real[- ]world|post[- ]?hoc|safety study)", re.I)
+
+
+def follow_up(e):
+    return bool(FOLLOW.search(f"{e['trial']} {e['disease']}"))
+
+
+def maybe_out(e, x):
+    return bool(x.get("res") and x["res"][1] > e["filed"])
+
+
+def when_text(e):
+    if len(e["when"]) <= 34:
+        return e["when"]
+    a, b = _d(e["a"]), _d(e["b"])
+    return a.strftime("%b %Y") if (a.year, a.month) == (b.year, b.month) else f"{a.strftime('%b')}\u2013{b.strftime('%b %Y')}"
+
+
 def similar(e, today):
     """Like SMMT: late-stage trial, results due soon (or overdue a little)."""
     big = e["phase"] in ("3", "2/3") or e["pivotal"] or (e["phase"] in ("2", "2b") and e["lead"])
     a, b = _d(e["a"]), _d(e["b"])
-    return (big and not e.get("out") and (b - a).days <= MAX_SPAN and (b - today).days <= LIST_AHEAD
+    return (big and not follow_up(e) and not e.get("out") and (b - a).days <= MAX_SPAN and (b - today).days <= LIST_AHEAD
             and (today - b).days <= LATE_DAYS)
 
 
 def watched(e, today):
-    return (not e.get("out") and (_d(e["a"]) - today).days <= WATCH_AHEAD and (today - _d(e["b"])).days <= LATE_DAYS
+    return (not e.get("out") and not follow_up(e) and (_d(e["a"]) - today).days <= WATCH_AHEAD and (today - _d(e["b"])).days <= LATE_DAYS
             and (_d(e["b"]) - _d(e["a"])).days <= MAX_SPAN
             and (e["phase"] in ("3", "2/3") or e["pivotal"] or e["lead"]))
 
@@ -283,10 +304,10 @@ def event_lines(e, x, today, watch=()):
     if e["t"] in watch:
         top.append("👁 watchlist")
     st = stars(e, x)
-    return [f"• {' · '.join(top)} — <b>{html.escape(e['when'])}</b>{late}", f"  {label(e)}"] + (
+    return [f"• {' · '.join(top)} — <b>{html.escape(when_text(e))}</b>{late}", f"  {label(e)}"] + (
         ["  " + html.escape(" · ".join(st))] if st else []) + (
         [f"  ⚠️ maybe already out ({x['res'][1]}): {html.escape(x['res'][0][:110])}"]
-        if x.get("res") and x["res"][1] > e["filed"] else [])
+        if maybe_out(e, x) else [])
 
 
 def merge(st, t, name, filed, evs, cash, out_ids, today):
@@ -708,7 +729,8 @@ class Readouts:
             return False
         week, today = now.strftime("%G-W%V"), now.date()
         first = not st.get("listed_once")
-        if not first and (st.get("week") == week or now.weekday() != LIST_WEEKDAY or now.strftime("%H:%M") < LIST_TIME):
+        fixed = not first and st.get("lv") != LIST_V      # the list rules changed: send it once more now
+        if not first and not fixed and (st.get("week") == week or now.weekday() != LIST_WEEKDAY or now.strftime("%H:%M") < LIST_TIME):
             return False
         scan = self.threads.get("scan")
         if first and ((scan and scan.is_alive()) or any(
@@ -716,14 +738,20 @@ class Readouts:
             return False
         rows = [(k, e, st["x"].get(e["t"], {})) for k, e in st["ev"].items()
                 if similar(e, today) and size_ok(st["x"].get(e["t"]))]
+        for e in st["ev"].values():          # never in the diary: not a first result, or maybe already out when listed
+            if e.get("px0") and (follow_up(e) or (fixed and maybe_out(e, st["x"].get(e["t"], {})))):
+                for k in ("px0", "xbi0", "listed"):
+                    e.pop(k, None)
         text = list_message(rows, st["rows"], today, self.watch)
+        if text and fixed:
+            text = "♻️ <b>Corrected list (replaces the earlier one)</b>\n" + text
         if text and not self.send(text, True):
             return False
         xbi = (self.enrich("XBI") or {}).get("px")
         for _, e, x in rows:
-            if not e.get("px0") and x.get("px"):
+            if not e.get("px0") and x.get("px") and not maybe_out(e, x):
                 e["px0"], e["xbi0"], e["listed"] = x["px"], xbi, today.isoformat()
-        st["week"], st["listed_once"] = week, True
+        st["week"], st["listed_once"], st["lv"] = week, True, LIST_V
         return True
 
     def _settle(self, st, today):
@@ -787,7 +815,9 @@ def tally(rows):
 def list_message(rows, diary, today, watch=()):
     if not rows:
         return ""
-    rows = sorted(rows, key=lambda r: (-len(stars(r[1], r[2])), r[1]["b"], r[1]["t"]))
+    rows = sorted(rows, key=lambda r: (
+        maybe_out(r[1], r[2]), not (r[1]["phase"] in ("3", "2/3") or r[1]["pivotal"]),   # late-stage and open ones first
+        -len(stars(r[1], r[2])), r[1]["b"], r[1]["t"]))
     out = [f"🧬 <b>Trial results expected in the next ~4 months</b> ({len(rows)} trials, {_usd(MIN_CAP)}–{_usd(MAX_CAP)} "
            "companies, from SEC filings)"]
     for _, e, x in rows[:SHOW]:
