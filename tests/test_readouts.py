@@ -201,11 +201,65 @@ class Flow(unittest.TestCase):
 
     def test_result_closes_single_event(self):
         self.listed()
-        self.w.q.put(("result", "SMMT", {"title": "Summit trial met endpoint", "link": "javascript:x"}))
+        self.w.q.put(("result", "SMMT", {"title": "Summit HARMONi-3 trial met endpoint", "link": "javascript:x"}))
         self.w.check(self.st, self.now)
         self.assertNotIn("javascript", self.sent[0][0])
         self.assertEqual(self.r()["ev"]["r1"]["out"], "2026-11-30")
         self.assertEqual(len(self.r()["rows"]), 1)
+
+    def res(self, title, h=0.1):
+        self.w.q.put(("result", "SMMT", {"title": title, "link": "", "date": datetime.now(timezone.utc) - timedelta(hours=h)}))
+        self.w.check(self.st, self.now)
+
+    def test_old_result_is_silent(self):
+        self.listed()
+        self.res("Summit HARMONi-3 trial met its endpoint", 7)
+        self.assertIs(self.sent[0][1], True)
+        self.assertIn("Published 7h ago", self.sent[0][0])
+        self.assertEqual(self.r()["ev"]["r1"]["out"], "2026-11-30")
+
+    def test_fresh_result_rings(self):
+        self.listed()
+        self.res("Summit HARMONi-3 trial met its endpoint", 0.2)
+        self.assertIs(self.sent[0][1], False)
+
+    def test_other_trial_closes_nothing(self):
+        self.listed()
+        self.res("Summit's STARBORN-1 trial met its endpoint")
+        self.assertIn("maybe another trial", self.sent[0][0])
+        self.assertNotIn("out", self.r()["ev"]["r1"])
+        self.assertEqual(self.r()["rows"], [])
+
+    def test_result_after_jump_same_day(self):
+        self.listed()
+        self.w.q.put(("shock", "SMMT", 0.2, 12.0, "pre-market", []))
+        self.w.check(self.st, self.now)
+        self.assertEqual(self.r()["rows"], [])
+        for _ in range(3):
+            self.res("Ivonescimab trial met its endpoint")
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(len(self.r()["rows"]), 1)
+        self.assertEqual(self.r()["ev"]["r1"]["out"], "2026-11-30")
+
+    def test_two_events_one_headline_closes_nothing(self):
+        self.listed()
+        self.r()["ev"]["r2"] = ev(trial="HARMONi-7", drug="ivonescimab")
+        self.res("Ivonescimab trial met its endpoint")
+        self.assertEqual(self.r()["rows"], [])
+        self.res("Summit HARMONi-7 trial met its endpoint with ivonescimab")
+        self.assertNotIn("out", self.r()["ev"]["r1"])
+
+    def test_old_jump_rows_removed(self):
+        self.r()["rows"] = [{"t": "TARA", "kind": "shock", "day": "2026-11-30"}, {"t": "PHAT", "kind": "result", "day": "2026-11-30"}]
+        self.w.check(self.st, self.now)
+        self.assertEqual([x["t"] for x in self.r()["rows"]], ["PHAT"])
+
+    def test_drug_code_is_not_the_ticker(self):
+        h = "100% of Patients Achieved Clinical Success in Interim Analysis of the STARBORN-1 Trial of TARA-002"
+        e = ev(t="TARA", name="Protara Therapeutics, Inc.", drug="IV Choline Chloride", trial="THRIVE-3")
+        self.assertFalse(R.is_result(h, R.names_of("TARA", [e])))
+        self.assertTrue(R.is_result("Protara's THRIVE-3 trial met its endpoint", R.names_of("TARA", [e])))
+        self.assertTrue(R.named("Results of KSI-101 trial", "KSI-101"))
 
     def test_failed_send_is_retried(self):
         self.listed()
