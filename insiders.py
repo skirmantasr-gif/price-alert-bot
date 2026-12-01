@@ -309,10 +309,65 @@ def _usd(v):
     return f"${v / 1e6:.1f}M" if v >= 1e6 else f"${v / 1e3:.0f}k"
 
 
+# ⚖️ Size against the company and its normal trading (owner 2026-12-01: "can this information be included?").
+# From 2,264 past clusters: bought / average daily dollar volume of the 20 days before, buy next open ->
+# (below this ratio, label, cases 5d, average vs IWM 5d %, 3m %). All 3-month ranges include zero.
+REL = ((0.1, "under 10%", 1351, 0.5, 0.3), (0.5, "10–50%", 491, 1.4, 3.3),
+       (2.0, "50–200%", 256, 2.2, 3.5), (float("inf"), "over 200%", 166, 1.4, -2.2))
+
+
+def parse_dollar_volume(j, today):
+    """Average close x volume of the last 20 finished days, or None (under 15 days of history, not in dollars)."""
+    try:
+        r = j["chart"]["result"][0]
+        if r["meta"].get("currency") != "USD":
+            return None
+        q, off = r["indicators"]["quote"][0], r["meta"].get("gmtoffset") or -18000
+        days = [c * v for ts, c, v in zip(r["timestamp"], q["close"], q["volume"])
+                if c and v and datetime.fromtimestamp(ts + off, timezone.utc).strftime("%Y-%m-%d") < today][-20:]
+        return sum(days) / len(days) if len(days) >= 15 else None
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def dollar_volume(tk):
+    """Average dollars traded per day, or None. Never stops a post."""
+    try:
+        j = json.loads(urllib.request.urlopen(urllib.request.Request(
+            "https://query1.finance.yahoo.com/v8/finance/chart/" + urllib.parse.quote(tk) + "?range=3mo&interval=1d",
+            headers={"User-Agent": "Mozilla/5.0 (compatible; price-alert-bot/1.0)"}), timeout=20).read())
+        return parse_dollar_volume(j, datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+    except Exception:
+        return None
+
+
+def _share(x):
+    p = x * 100
+    return "under 0.01%" if p < 0.01 else f"{p:.2f}%" if p < 1 else f"{p:.1f}%" if p < 10 else f"{p:,.0f}%"
+
+
+def size_lines(total, cap, dv, stats=True):
+    """⚖️ how big the buying is; with stats, what past clusters of that relative size did."""
+    parts = []
+    if cap:
+        parts.append(f"{_share(total / cap)} of the company")
+    if dv:
+        parts.append(f"{_share(total / dv)} of one normal day's trading "
+                     f"({_usd(dv) if dv < 1e9 else f'${dv / 1e9:.1f}B'} a day)")
+    if not parts:
+        return []
+    out = ["⚖️ Size: " + " · ".join(parts)]
+    if stats and dv:
+        _, label, n, d5, m3 = next(x for x in REL if total / dv < x[0])
+        out.append(f"<i>⚖️ {n:,} past clusters at {label} of a day: {d5:+.1f}% vs small caps in 5 days, {m3:+.1f}% in "
+                   f"3 months (3 months not proven)</i>")
+    return out
+
+
 AVG_SANE = (0.4, 2.5)   # price now / insiders' average outside this = not the same kind of share
 
 
-def message(tk, company, n, total, rows, cap=None, now_px=None, avg_px=None):
+def message(tk, company, n, total, rows, cap=None, now_px=None, avg_px=None, dv=None):
     loud = n >= 3 or total >= LOUD_USD or any(TOP_ROLE.search(r[2]) for r in rows)
     first, last = rows[0][0], rows[-1][0]
     span = (datetime.strptime(last, "%Y-%m-%d") - datetime.strptime(first, "%Y-%m-%d")).days + 1
@@ -330,6 +385,8 @@ def message(tk, company, n, total, rows, cap=None, now_px=None, avg_px=None):
         facts.append(f"price now ${now_px:,.2f}")
     if facts:
         lines.append(" · ".join(facts))
+    if not (now_px and avg_px) or AVG_SANE[0] <= now_px / avg_px <= AVG_SANE[1]:    # else other share class: no ratio
+        lines += size_lines(total, cap, dv)
     exp = expectation(n, now_px)
     if exp:
         lines.append(exp)
@@ -350,6 +407,65 @@ def _score(state, tk, conf, text, price, n=None):
         learn.record(state, "insider", tk, "up", conf, "rules", text, price, extra={"n": n} if n else None)
     except Exception as e:
         log.warning("Insider learning record failed: %s", type(e).__name__)
+
+
+# 💰 Follow-up (owner 2026-12-01, COHR): a director bought $15M, was posted, then bought $37M more — no second post,
+# because only a NEW buyer re-posts, and after 14 days the older buyer leaves the window. Each posted cluster is
+# followed on its own for FOLLOW_DAYS. Information only: not scored and not traded (studied 2026-12-01: single $10M+
+# buyers beat small caps over 3 months in only 22 of 63 cases).
+FOLLOW_DAYS = 30
+FOLLOW_MIN_USD = 5_000_000
+FOLLOW_MAX = 3
+
+
+def _buy_key(r):
+    return [r[0], r[3], r[6] if len(r) > 6 else None]     # a joint filing of one purchase has the same key
+
+
+def follow_start(st, tk, book_rows, total, px, today):
+    """Remember a cluster that was just posted (everything in the book now counts as already known)."""
+    old = st.setdefault("follow", {}).get(tk)
+    st["follow"][tk] = {"d": today, "usd": total, "px": px, "n": old["n"] if old else 0,
+                        "accs": [r[5] for r in book_rows], "keys": [_buy_key(r) for r in book_rows]}
+
+
+def follow_up(st, tk, book_rows):
+    """(new rows, new usd, total usd) when buys since the last post at least double it and add FOLLOW_MIN_USD."""
+    f = st.get("follow", {}).get(tk)
+    if not f or f["n"] >= FOLLOW_MAX:
+        return None
+    new, keys = [], [list(k) for k in f["keys"]]
+    for r in sorted(book_rows):
+        if r[5] in f["accs"] or _buy_key(r) in keys:
+            continue
+        keys.append(_buy_key(r))
+        new.append(r)
+    # rows leave the book after ~16 days: keep what was counted, so slow buying still adds up
+    got = {r[5]: r for r in f.get("new", [])}
+    got.update({r[5]: r for r in new})
+    f["new"] = sorted(got.values())
+    add = sum(r[3] for r in f["new"])
+    if add < FOLLOW_MIN_USD or add < f["usd"]:
+        return None
+    return f["new"], add, f["usd"] + add
+
+
+def follow_message(tk, company, new, add, total, now_px=None, px0=None, cap=None, dv=None):
+    lines = [f"💰 <b>${tk}</b> INSIDERS KEEP BUYING — {_usd(add)} more since the last post, {_usd(total)} in total",
+             html.escape(company)]
+    for d, owner, role, usd, plan, *_ in new[-8:]:
+        lines.append(f"• {datetime.strptime(d, '%Y-%m-%d').strftime('%b %d')} · {html.escape(owner.title())} "
+                     f"({html.escape(role)}) · {_usd(usd)}" + (" · pre-planned (10b5-1)" if plan else ""))
+    if now_px and px0 and AVG_SANE[0] <= now_px / px0 <= AVG_SANE[1]:
+        lines.append(f"price now ${now_px:,.2f} ({(now_px / px0 - 1) * 100:+.0f}% since the last post ${px0:,.2f})")
+    elif now_px:
+        lines.append(f"price now ${now_px:,.2f}")
+    lines += size_lines(total, cap, dv, stats=False)     # the study measured clusters when posted, not running totals
+    lines.append(f'<a href="https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&amp;type=4&amp;'
+                 f'owner=include&amp;CIK={urllib.parse.quote(tk)}">SEC filings</a>')
+    lines.append("<i>Information, not a buy signal: in the year to Sep 2026 only 22 of 63 single $10M+ insider buys "
+                 "beat small caps over 3 months. Not advice.</i>")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------- watcher
@@ -472,12 +588,29 @@ class InsiderWatch:
                 continue          # more filings for this cluster may come in the next scan
             del pend[tk]
             c = cluster(book[tk], today)
-            if not c:
+            p = posted.get(tk)
+            # no cluster any more, or already posted with as many buyers (or often enough): 💰 follow-up at most
+            if not c or (p and p[0] >= c[2][0][0] and (c[0] <= p[1] or p[2] >= POST_MAX)):
+                if first or sent >= MAX_POSTS:
+                    if sent >= MAX_POSTS and tk in st.get("follow", {}):
+                        pend[tk] = now     # not lost: next scan
+                    continue
+                fu = follow_up(st, tk, book[tk])
+                if fu:
+                    try:
+                        px = price_now(tk)
+                    except Exception:
+                        px = None
+                    f = st["follow"][tk]
+                    (self.send_main if tk in self.watch else self.send_other)(
+                        follow_message(tk, names.get(tk, tk), *fu, px, f["px"],
+                                       market_cap(tk, px, st.get("ciks", {}).get(tk)), dollar_volume(tk)), False)
+                    sent += 1
+                    f.pop("new", None)
+                    f.update(usd=fu[2], px=px or f["px"], d=today, n=f["n"] + 1,
+                             accs=f["accs"] + [r[5] for r in book[tk]], keys=f["keys"] + [_buy_key(r) for r in book[tk]])
                 continue
             n, total, rows = c
-            p = posted.get(tk)
-            if p and p[0] >= rows[0][0] and (n <= p[1] or p[2] >= POST_MAX):
-                continue          # this cluster was already posted with as many buyers (or often enough)
             was = p[1] if p and p[0] >= rows[0][0] else None
             posted[tk] = [rows[0][0], n, (p[2] + 1) if p and p[0] >= rows[0][0] else 1]
             if first:
@@ -488,7 +621,8 @@ class InsiderWatch:
                 px = price_now(tk)
             except Exception:
                 px = None
-            text, loud = message(tk, names.get(tk, tk), n, total, rows, market_cap(tk, px, st.get("ciks", {}).get(tk)), px, avg)
+            text, loud = message(tk, names.get(tk, tk), n, total, rows, market_cap(tk, px, st.get("ciks", {}).get(tk)), px, avg,
+                                 dollar_volume(tk))
             if was:
                 text = text.replace("INSIDER CLUSTER BUY", f"INSIDER CLUSTER BUY (update: {n - was} more since the "
                                                            f"last post)", 1)
@@ -507,6 +641,7 @@ class InsiderWatch:
                 break
             (self.send_main if tk in self.watch else self.send_other)(text, not loud)
             sent += 1
+            follow_start(st, tk, book[tk], total, px, today)
             _score(state, tk, "high" if loud else "low", f"{n} insiders bought {_usd(total)}", px, n=n)
         cut = (datetime.strptime(today, "%Y-%m-%d") - timedelta(days=CLUSTER_DAYS + 2)).strftime("%Y-%m-%d")
         for tk in list(book):
@@ -515,7 +650,11 @@ class InsiderWatch:
                 del book[tk]
         for tk in [t for t, p in posted.items() if p[0] < cut]:
             del posted[tk]
-        for tk in [t for t in names if t not in book and t not in posted]:
+        fcut = (datetime.strptime(today, "%Y-%m-%d") - timedelta(days=FOLLOW_DAYS)).strftime("%Y-%m-%d")
+        follow = st.setdefault("follow", {})
+        for tk in [t for t, f in follow.items() if f["d"] < fcut]:
+            del follow[tk]
+        for tk in [t for t in names if t not in book and t not in posted and t not in follow]:
             del names[tk]
         log.info("Insider scan: %d new filings, %d with open-market buys, %d clusters sent%s", len(res), buys, sent,
                  " (first scan: none sent)" if first else "")
