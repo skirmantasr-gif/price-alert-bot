@@ -610,6 +610,28 @@ def _amt(w):
     return "$" + m.group(1) if m else w
 
 
+_MONTHS = {"january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+           "november", "december"}
+
+
+def repeat_major(prev, ew, today, now):
+    """A 📰 major-news headline that adds little (owner check 2026-12-03: ARDX restructuring posted 4× and ELE's
+    Tether stake 2× in one day, each time with different wording):
+    - at most one 📰 per stock per day (🎯 takeover news is not limited);
+    - within 24 h, ONE shared name or number (not a year or month) already means the same story.
+    prev = the stock's ev rows [day, words, takeover?, unix time (rows from 2026-12-03 on)]."""
+    if any(len(e) > 2 and not e[2] and e[0] == today for e in prev):
+        return True
+    words = {_amt(w) for w in ew if w not in _MONTHS and not re.fullmatch(r"20\d\d", w)}
+    prices = {w for w in words if w.startswith("$")}
+    for e in prev:
+        if len(e) > 3 and now - e[3] < 86400:
+            old = {_amt(w) for w in e[1]}
+            if words & old and not prices - old:    # a price the earlier headline didn't have = real news
+                return True
+    return False
+
+
 def same_event(a, b):
     both = len({_amt(w) for w in a} & {_amt(w) for w in b})
     return both >= 1 and both >= min(2, len(a), len(b))
@@ -1222,8 +1244,9 @@ class BuyoutWatch:
             if any((same_event(ew, e[1]) or (hit and same_deal(ew, e[1]))) and (not hit or (len(e) > 2 and e[2]))
                    for e in ev[t]):
                 continue
-            if ew:
-                ev[t] = (ev[t] + [[today, sorted(ew), bool(hit)]])[-20:]
+            if not hit and repeat_major(ev[t], ew, today, time.time()):
+                continue
+            ev[t] = (ev[t] + [[today, sorted(ew), bool(hit), int(time.time())]])[-20:]
             head = (f"🎯 <b>${t}</b> takeover-type news" if hit else f"📰 <b>${t}</b> major news")
             when = " · " + extras.fmt_local(h["date"]) if h["date"] else ""
             age = (datetime.now(timezone.utc) - h["date"]).total_seconds() / 3600 if h["date"] else 0
