@@ -495,8 +495,9 @@ def _cap(v):
 
 # ---------------------------------------------------------------- the watcher
 class MoversWatch:
-    def __init__(self, send, tickers=(), send_bo=None):
+    def __init__(self, send, tickers=(), send_bo=None, send_pre=None):
         self.send = send           # send(text, silent) -> bool  (contracts channel)
+        self.send_pre = send_pre   # 🌅 pre-market list: the 💼 channel when set (owner 2026-12-04), else `send`
         self.send_bo = send_bo     # 🎯 buyout channel: 🔬 post-mortems of real buyouts (optional)
         self.tickers = list(tickers)
         self.thread, self.result, self.job = None, None, None
@@ -624,7 +625,7 @@ class MoversWatch:
                 lines += [self._line(r, pre=True) for r in rows]
         lines.append("<i>Pre-market moves often fade or grow at the 9:30 open — not a buy signal. Most big winners "
                      "move on news nobody knew in advance.</i>")
-        self.send("\n".join(lines), False)
+        (self.send_pre or self.send)("\n".join(lines), False)
         try:   # 🎓: does a pre-market move carry on to the close? (scored only, never traded: paper.NOT_TRADED)
             import learn
             for side in ("up", "down"):

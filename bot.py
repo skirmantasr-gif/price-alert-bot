@@ -82,6 +82,10 @@ try:
 except ImportError:
     holdings = None
 try:
+    import morning
+except ImportError:  # phone copy without morning.py
+    morning = None
+try:
     import activist
 except ImportError:  # phone copy without activist.py
     activist = None
@@ -332,6 +336,10 @@ def send_telegram(text, silent=None, chat=None):
             log.warning("Telegram: part %d of %d not sent", i + 1, len(parts))
     if mirror and first:
         send_telegram(text, silent, HOLD_CHAT)     # copy for the 💼 channel (its own chat: no further copy)
+    if first and HOLD_CHAT and HELD and chat and chat == PAPER_CHAT_ID and text.startswith("🧪 <b>Practice trade</b>"):
+        mine = [ln for ln in text.split("\n")[1:] if lead_ticker(ln) in HELD and not ln.startswith("<i>")]
+        if mine:                                   # 🧪 practice buy / sell of a stock the owner holds
+            send_telegram("🧪 Practice trade (simulation):\n" + "\n".join(mine[:5]), True, HOLD_CHAT)
     return first
 
 
@@ -1010,7 +1018,8 @@ def main():
     bo_watch = (buyout.BuyoutWatch(lambda text, silent: send_telegram(text, silent, BUYOUT_CHAT_ID))
                 if HEARTBEAT_ROLE != "phone" and BUYOUT_CHAT_ID and buyout.BuyoutWatch.enabled() else None)
     mv_watch = (movers.MoversWatch(lambda text, silent: send_telegram(text, silent, CONTRACTS_CHAT_ID), TICKERS,
-                                   (lambda text, silent: send_telegram(text, silent, BUYOUT_CHAT_ID)) if BUYOUT_CHAT_ID else None)
+                                   (lambda text, silent: send_telegram(text, silent, BUYOUT_CHAT_ID)) if BUYOUT_CHAT_ID else None,
+                                   (lambda text, silent: send_telegram(text, silent, HOLD_CHAT)) if HOLD_CHAT else None)
                 if movers and HEARTBEAT_ROLE != "phone" and movers.MoversWatch.enabled() else None)
     earn_watch = (earnings.EarningsWatch(send_telegram, TICKERS, news_sec_cik)
                   if earnings and HEARTBEAT_ROLE != "phone" and earnings.EarningsWatch.enabled() else None)
@@ -1103,6 +1112,9 @@ def main():
         fresh_mod = None
     fresh_watch = (fresh_mod.FreshWatch(send_telegram)
                    if fresh_mod and HEARTBEAT_ROLE != "phone" and fresh_mod.FreshWatch.enabled() else None)
+    # 🔭 11:00 LT "might move today" list → 💼 channel (owner 2026-12-04)
+    am_watch = (morning.MorningWatch(lambda text, silent: send_telegram(text, silent, HOLD_CHAT), HELD)
+                if morning and HOLD_CHAT and HEARTBEAT_ROLE != "phone" and morning.MorningWatch.enabled() else None)
     started = time.time()
     while True:
         battery.check()
@@ -1117,6 +1129,8 @@ def main():
             checks.append(("Hourly outlook", outlook.check))
         if mv_watch:
             checks.append(("Winners & losers", mv_watch.check))
+        if am_watch:
+            checks.append(("Morning list", am_watch.check))
         if earn_watch:
             checks.append(("Earnings patterns", earn_watch.check))
         if ins_watch:

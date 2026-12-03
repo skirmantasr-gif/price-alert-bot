@@ -31,6 +31,7 @@ ON = os.environ.get("HOLDINGS", "true").lower() == "true"
 CHECK_SECONDS = 1800
 STOP = -0.15
 REARM = -0.10
+COST_BANDS = (-0.10, -0.20, -0.30, -0.50)   # 💲 a line when the price first falls past one of these vs your buy price
 TAX_DAYS = (28, 29, 30)       # extra reminders in the last days (Dec 31 is the last trading day; T+1 settlement)
 UA = {"User-Agent": "Mozilla/5.0"}
 
@@ -114,6 +115,10 @@ class HoldingsWatch:
         except Exception as e:
             log.warning("Holdings stop check failed: %s", type(e).__name__)
         try:
+            changed |= self._cost(h, st, now)
+        except Exception as e:
+            log.warning("Holdings buy-price check failed: %s", type(e).__name__)
+        try:
             changed |= self._tax(h, st, now)
         except Exception as e:
             log.warning("Holdings tax reminder failed: %s", type(e).__name__)
@@ -156,6 +161,41 @@ class HoldingsWatch:
         self.send(head + "\n" + "\n".join(lines) + "\n<i>Your own rule: sell or decide again on purpose. Each stock "
                   "is warned once and again only after it climbs back above −10%. Holdings changed? Tell Claude. "
                   "Not advice.</i>", False)
+        return True
+
+    # -------- 💲 price vs your average buy price (owner 2026-12-04): one short line per crossing, after the close
+    def _cost(self, h, st, now):
+        ny = _ny(now)
+        day = ny.strftime("%Y-%m-%d")
+        if st.get("cost_day") == day or not self.trading_day(ny.date()) or ny.strftime("%H:%M") < "16:15":
+            return False
+        bands = st.setdefault("cost_band", {})
+        first = not st.get("cost_init")
+        out = []
+        for p in h["positions"]:
+            if not p.get("cost_usd") or not p.get("qty"):
+                continue
+            try:
+                rows = self.closes(p["t"])
+            except Exception:
+                continue
+            if not rows:
+                continue
+            buy = p["cost_usd"] / p["qty"]
+            ch = rows[-1][1] / buy - 1
+            crossed = [b for b in COST_BANDS if ch <= b]
+            band = 0 if ch >= 0 else (min(crossed) if crossed else -0.01)   # -0.01 = a little below, no line
+            old = bands.get(p["t"])
+            bands[p["t"]] = band
+            if first or old is None or band == old:
+                continue
+            if band < old and band != -0.01:
+                out.append(f"💲 <b>${html.escape(p['t'])}</b> {ch * 100:+.0f}% vs your buy price (${buy:,.2f})")
+            elif band == 0 and old <= COST_BANDS[0]:
+                out.append(f"💲 <b>${html.escape(p['t'])}</b> back to your buy price (${buy:,.2f})")
+        st["cost_day"], st["cost_init"] = day, True
+        if out:
+            self.send("\n".join(out), True)
         return True
 
     # -------- 🧾 December tax-loss reminder

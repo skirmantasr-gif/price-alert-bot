@@ -617,7 +617,8 @@ def report(st, now, data, title):
     if st.get("ib", {}).get("line"):
         lines.append(st["ib"]["line"])
     try:
-        lines.append(money_rule(st, now, data))
+        st["money_line"] = money_rule(st, now, data)    # also shown short in the 🔭 morning list (💼 channel)
+        lines.append(st["money_line"])
     except Exception as e:
         log.warning("Practice money rule failed: %s", type(e).__name__)
     tl = trade_lines(st, now - 86400)

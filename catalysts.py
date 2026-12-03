@@ -284,7 +284,7 @@ class FdaCalendar:
         due = fc.get("scanned") and fc.get("list_week") != week and (
             not fc.get("listed_once") or (now.weekday() == LIST_WEEKDAY and now.strftime("%H:%M") >= LIST_TIME))
         if due:
-            text = self.list_message(fc["ev"], now.date(), fc.get("missed"), fc.get("decided"))
+            text = self.list_message(fc["ev"], now.date(), fc.get("missed"), decided_keys(state))
             if text and self.send(text, True):
                 fc["list_week"], fc["listed_once"] = week, True
                 changed = True
@@ -422,6 +422,11 @@ DECIDED_RE = re.compile(
 HYPO_RE = re.compile(r"\b(if|whether|would|could|may|might|expects?|expected|seeks?|seeking|awaits?|awaiting|ahead of|"
                      r"odds|chances?|to decide|decision (due|date|looms)|potential|possible|upcoming|preview|"
                      r"watch|faces?|will the)\b|\?", re.I)
+# Owner check 2026-12-04: "U.S. FDA Grants Priority Review to Gilead's Biktarvy Applications…" marked Gilead's Dec 23
+# anito-cel decision as already approved ("FDA … grants"). Review steps and designations are not decisions.
+NOT_DECISION_RE = re.compile(r"\b(priority review|breakthrough|fast[- ]track|orphan|rare pediatric|designation|"
+                             r"accept(s|ed|ance)?|fil(ing|ed)|submi(ts|tted|ssion)|review of|clearance to (begin|start)|"
+                             r"IND\b|label expansion request)", re.I)
 REJECTED_RE = re.compile(r"complete response|\bCRL\b|declin|refus|reject|turn(s|ed)? (back|down)", re.I)
 DECIDED_WINDOW = (-14, 30)
 SHOCK_WINDOW = (-2, 3)          # FDA date from 2 days ago to 3 days ahead
@@ -435,7 +440,9 @@ def _fda_dates(state, t):
 
 
 def decided_keys(state):
-    return ((state.get("_fdacal") or {}).get("decided") or {})
+    """Dates the FDA already decided. Entries saved from a review-step headline (before 2026-12-04) don't count."""
+    d = (state.get("_fdacal") or {}).get("decided") or {}
+    return {k: v for k, v in d.items() if not NOT_DECISION_RE.search(v.get("title", ""))}
 
 
 def _names_in(title, t, names):
@@ -449,7 +456,8 @@ def mark_decided(state, t, title, today=None, names=None):
     title = title or ""
     names = list(names or []) + [e["name"].split()[0] for e in ((state.get("_fdacal") or {}).get("ev") or {}).values()
                                  if e["t"] == t and e.get("name") and len(e["name"].split()[0]) >= 4]
-    if not DECIDED_RE.search(title) or HYPO_RE.search(title) or not _names_in(title, t, names):
+    if (not DECIDED_RE.search(title) or HYPO_RE.search(title) or NOT_DECISION_RE.search(title)
+            or not _names_in(title, t, names)):
         return False
     today = today or date.today()
     fc = state.setdefault("_fdacal", {"ev": {}, "docs": []})
