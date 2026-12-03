@@ -179,6 +179,22 @@ NEWS_SECONDS = int(os.environ.get("NEWS_SECONDS", "60"))  # was 300; user wants 
 # Tickers that keep price alerts but get no news / SEC / insider messages
 NEWS_EXCLUDE = watchlist.NEWS_EXCLUDE
 NEWS_TICKERS = [t for t in TICKERS if t not in NEWS_EXCLUDE]
+# 💼 "My positions" channel (owner 2026-12-03): alerts whose first line names a stock the owner holds are copied
+# there; held stocks the shared watchlist doesn't cover get price alerts ONLY there. Holdings come from the
+# private holdings.json on the server (holdings.py), never from the public repo.
+HOLD_CHAT = os.environ.get("HOLDINGS_CHAT_ID", "").strip()
+
+
+def _held_tickers():
+    try:
+        h = holdings.load() if holdings else None
+    except Exception:
+        h = None
+    return {p["t"].upper() for p in (h or {}).get("positions", [])}
+
+
+HELD = _held_tickers() if HOLD_CHAT else set()
+HOLD_ONLY = sorted(HELD - set(TICKERS))
 TG_LIMIT = 3900  # Telegram max is 4096 chars; leave room for the header
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
@@ -294,6 +310,13 @@ def send_telegram(text, silent=None, chat=None):
     """silent=None: decide from the message type (routine news / filings arrive without sound)."""
     if silent is None:
         silent = extras.is_quiet(text)
+    mirror = False
+    tk = lead_ticker(text) if HOLD_CHAT else None
+    if tk:
+        if tk in HOLD_ONLY and (chat or CHAT_ID) == CHAT_ID:
+            chat = HOLD_CHAT                       # held but not on the shared watchlist: only the 💼 channel
+        elif tk in HELD and (chat or CHAT_ID) in MIRROR_FROM():
+            mirror = True
     parts = split_message(text)
     first = None
     for i, part in enumerate(parts):
@@ -307,7 +330,24 @@ def send_telegram(text, silent=None, chat=None):
                 return r               # nothing went out: the caller may retry the whole message
         elif not r:
             log.warning("Telegram: part %d of %d not sent", i + 1, len(parts))
+    if mirror and first:
+        send_telegram(text, silent, HOLD_CHAT)     # copy for the 💼 channel (its own chat: no further copy)
     return first
+
+
+_LEAD = re.compile(r"\$([A-Z][A-Z0-9]{0,5}(?:\.[A-Z])?)\b")
+
+
+def lead_ticker(text):
+    """$TICKER named in the first line of an alert (tags stripped), else None."""
+    first = re.sub(r"<[^>]+>", "", (text or "").split("\n", 1)[0])
+    m = _LEAD.search(first)
+    return m.group(1) if m else None
+
+
+def MIRROR_FROM():
+    """Channels whose alerts are copied to 💼 (not the 🧪 practice channel or third-party forwards)."""
+    return {c for c in (CHAT_ID, CONTRACTS_CHAT_ID, BUYOUT_CHAT_ID) if c}
 
 
 def send_photo(url, chat=None):
@@ -1067,7 +1107,7 @@ def main():
     while True:
         battery.check()
         changed = False
-        for t in TICKERS:
+        for t in TICKERS + HOLD_ONLY:              # held-only stocks: their alerts go to the 💼 channel
             changed |= check(t, state, errors, volume)
         feed_report(errors)
         checks =[("Halt check", halts.check), ("Watchdog", heartbeat.check)]
