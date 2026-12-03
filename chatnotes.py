@@ -21,7 +21,7 @@ from datetime import date
 
 log = logging.getLogger("bot")
 ON = os.environ.get("CHAT_ANALYSIS", "true").lower() == "true"
-MODEL = os.environ.get("CHAT_ANALYSIS_MODEL", "claude-sonnet-5-5").strip() or "claude-sonnet-5-5"
+MODEL = os.environ.get("CHAT_ANALYSIS_MODEL", "claude-opus-5-5").strip() or "claude-opus-5-5"   # owner 2026-12-03: Opus, was Sonnet
 NAMES = [n.strip().lower() for n in os.environ.get("CHAT_ANALYZE_NAMES", "").split(",") if n.strip()]
 MIN_CHARS = 150
 MAX_PER_DAY = 8
