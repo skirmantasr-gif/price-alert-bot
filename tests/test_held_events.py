@@ -60,6 +60,13 @@ class Events(unittest.TestCase):
         self.assertEqual(len(short), 1)
         self.assertIn("tomorrow", short[0])
 
+    def test_alert_without_result_keeps_trial(self):
+        st = state()
+        st["_readouts"]["told"] = {"BBB": "2026-12-02"}       # a 🧬 alert, not the results
+        self.assertIn("$BBB", "\n".join(morning.my_events(st, {"BBB"}, date(2026, 12, 4), True)))
+        st["_readouts"]["ev"]["r1"]["out"] = st["_readouts"]["ev"]["r2"]["out"] = "2026-12-03"
+        self.assertEqual(morning.my_events(st, {"BBB"}, date(2026, 12, 4), True), [])
+
     def test_events_sent_when_picks_fail(self):
         sent = []
         w = morning.MorningWatch(lambda t, s: sent.append(t) or True, {"AAA"})
