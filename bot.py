@@ -86,6 +86,10 @@ try:
 except ImportError:  # phone copy without morning.py
     morning = None
 try:
+    import whatif
+except ImportError:  # phone copy without whatif.py
+    whatif = None
+try:
     import activist
 except ImportError:  # phone copy without activist.py
     activist = None
@@ -183,8 +187,8 @@ NEWS_SECONDS = int(os.environ.get("NEWS_SECONDS", "60"))  # was 300; user wants 
 # Tickers that keep price alerts but get no news / SEC / insider messages
 NEWS_EXCLUDE = watchlist.NEWS_EXCLUDE
 NEWS_TICKERS = [t for t in TICKERS if t not in NEWS_EXCLUDE]
-# 💼 "My positions" channel (owner 2026-12-03): alerts whose first line names a stock the owner holds are copied
-# there; held stocks the shared watchlist doesn't cover get price alerts ONLY there. Holdings come from the
+# 💼 "My positions" channel (owner 2026-12-03): held stocks the shared watchlist doesn't cover get price alerts ONLY
+# there (no copies since 2026-12-04); 💭 what-if takes, 🔭, 🌅, 🛑/💲 also go there. Holdings come from the
 # private holdings.json on the server (holdings.py), never from the public repo.
 HOLD_CHAT = os.environ.get("HOLDINGS_CHAT_ID", "").strip()
 
@@ -323,13 +327,11 @@ def send_telegram(text, silent=None, chat=None):
     """silent=None: decide from the message type (routine news / filings arrive without sound)."""
     if silent is None:
         silent = extras.is_quiet(text)
-    mirror = False
-    tk = lead_ticker(text) if HOLD_CHAT else None
-    if tk:
-        if tk in HOLD_ONLY and (chat or CHAT_ID) == CHAT_ID:
-            chat = HOLD_CHAT                       # held but not on the shared watchlist: only the 💼 channel
-        elif tk in HELD and (chat or CHAT_ID) in MIRROR_FROM():
-            mirror = True
+    # Owner 2026-12-04: no copies in 💼 any more ("the information duplicates in two channels") — every alert goes
+    # to ONE channel. Held stocks that aren't on the shared watchlist still get their alerts only in 💼.
+    tk = lead_ticker(text) if HOLD_CHAT and HOLD_ONLY else None
+    if tk and tk in HOLD_ONLY and (chat or CHAT_ID) == CHAT_ID:
+        chat = HOLD_CHAT
     parts = split_message(text)
     first = None
     for i, part in enumerate(parts):
@@ -343,12 +345,6 @@ def send_telegram(text, silent=None, chat=None):
                 return r               # nothing went out: the caller may retry the whole message
         elif not r:
             log.warning("Telegram: part %d of %d not sent", i + 1, len(parts))
-    if mirror and first:
-        send_telegram(text, silent, HOLD_CHAT)     # copy for the 💼 channel (its own chat: no further copy)
-    if first and HOLD_CHAT and HELD and chat and chat == PAPER_CHAT_ID and text.startswith("🧪 <b>Practice trade</b>"):
-        mine = [ln for ln in text.split("\n")[1:] if lead_ticker(ln) in HELD and not ln.startswith("<i>")]
-        if mine:                                   # 🧪 practice buy / sell of a stock the owner holds
-            send_telegram("🧪 Practice trade (simulation):\n" + "\n".join(mine[:5]), True, HOLD_CHAT)
     return first
 
 
@@ -360,11 +356,6 @@ def lead_ticker(text):
     first = re.sub(r"<[^>]+>", "", (text or "").split("\n", 1)[0])
     m = _LEAD.search(first)
     return m.group(1) if m else None
-
-
-def MIRROR_FROM():
-    """Channels whose alerts are copied to 💼 (not the 🧪 practice channel or third-party forwards)."""
-    return {c for c in (CHAT_ID, CONTRACTS_CHAT_ID, BUYOUT_CHAT_ID) if c}
 
 
 def send_photo(url, chat=None):
@@ -1131,6 +1122,9 @@ def main():
     # 🔭 11:00 LT "might move today" list → 💼 channel (owner 2026-12-04)
     am_watch = (morning.MorningWatch(lambda text, silent: send_telegram(text, silent, HOLD_CHAT), HELD)
                 if morning and HOLD_CHAT and HEARTBEAT_ROLE != "phone" and morning.MorningWatch.enabled() else None)
+    # 💭 10:00 LT "What if…" riskier scenarios on the owner's holdings → 💼 channel (owner 2026-12-04)
+    wi_watch = (whatif.WhatIfWatch(lambda text, silent: send_telegram(text, silent, HOLD_CHAT))
+                if whatif and HOLD_CHAT and HEARTBEAT_ROLE != "phone" and whatif.WhatIfWatch.enabled() else None)
     started = time.time()
     while True:
         battery.check()
@@ -1147,6 +1141,8 @@ def main():
             checks.append(("Winners & losers", mv_watch.check))
         if am_watch:
             checks.append(("Morning list", am_watch.check))
+        if wi_watch:
+            checks.append(("What-if note", wi_watch.check))
         if earn_watch:
             checks.append(("Earnings patterns", earn_watch.check))
         if ins_watch:
