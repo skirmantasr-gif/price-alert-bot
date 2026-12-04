@@ -365,14 +365,13 @@ def my_events(state, held, today, full):
             what = f"FDA decision{' on ' + html.escape(drug[0]) if drug else ''}"
             out.append(f"📅 ★ <b>${html.escape(e['t'])}</b> {what} {_when(e['date'], today)}")
     ro = state.get("_readouts") or {}
-    told = ro.get("told") or {}
     seen = set()
     for e in sorted((ro.get("ev") or {}).values(), key=lambda e: e["b"]):
         if e["t"] not in held or e.get("out") or readouts_follow_up(e):
             continue                  # every trial of a stock the owner holds counts, not only the lead one
         a, b = date.fromisoformat(e["a"]), date.fromisoformat(e["b"])
-        if told.get(e["t"], "") >= e["a"]:
-            continue                  # results (or a move on them) already reported
+        # 'told' only means a 🧬 alert went out (other news or a price jump, e.g. IMUX Dec 1); e["out"] is the real
+        # "results are out" mark and is checked above (owner 2026-12-04: show IMUX again)
         key = (e["t"], (e.get("drug") or "").lower(), e["a"], e["b"])
         if key in seen:
             continue                  # the same trial read from two filings
