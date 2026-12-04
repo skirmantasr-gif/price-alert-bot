@@ -38,7 +38,7 @@ class Morning(unittest.TestCase):
         daily = morning.my_events(st, {"ZNTX", "AAA", "BBB"}, date(2026, 12, 4), False)
         self.assertEqual(len(daily), 2)            # ZNTX today + BBB window ending; AAA too far for a weekday
         monday = morning.my_events(st, {"AAA"}, date(2026, 12, 7), True)
-        self.assertIn("FDA decision Dec 20", monday[0])
+        self.assertIn("FDA decision Sun Dec 20 (in 13 days) — weekend", monday[0])
 
     def test_refs_dedupe(self):
         c = {"heads": [(None, "Zentex wins FDA nod", "Wire", "https://a")], "news": [("Zentex wins FDA nod", "https://b")]}
