@@ -442,7 +442,36 @@ def _fda_dates(state, t):
 def decided_keys(state):
     """Dates the FDA already decided. Entries saved from a review-step headline (before 2026-12-04) don't count."""
     d = (state.get("_fdacal") or {}).get("decided") or {}
-    return {k: v for k, v in d.items() if not NOT_DECISION_RE.search(v.get("title", ""))}
+    ev = (state.get("_fdacal") or {}).get("ev") or {}
+    return {k: v for k, v in d.items() if not NOT_DECISION_RE.search(v.get("title", ""))
+            and same_drug(v.get("title", ""), (ev.get(k) or {}).get("snip", ""))}
+
+
+# Owner 2026-12-04 ("2. proceed"): big drug makers have many FDA dates. A real approval of one drug (e.g. "FDA approves
+# Gilead's Biktarvy for children") must not close the date of another (anito-cel, Dec 23). Drug-like words: brand
+# names marked ®/™, generic names with a drug-class ending, hyphenated names (anito-cel) and codes (SRP-9001).
+_DRUG_END = (r"mab|nib|cel|stat|tide|vir|gene|sen|ase|lisib|parin|tinib|zumab|ximab|cept|lukast|olol|pril|sartan|"
+             r"azole|cycline|mycin|platin|taxel|rubicin|parib|ciclib|dustat|gliflozin|glutide|dimab|limab|sertib")
+DRUG_RE = re.compile(r"\b([A-Z][A-Za-z0-9\-]{2,})\s*[®™]|\b([a-z]{3,}-[a-z]{2,})\b|\b([A-Z]{2,5}-\d{2,5}[A-Za-z]?)\b|"
+                     r"\b([a-z]{4,}(?:" + _DRUG_END + r"))\b")
+
+
+def drug_words(text):
+    """Lower-case drug names found in text (empty set when none can be told apart)."""
+    out = set()
+    for m in DRUG_RE.finditer(text or ""):
+        w = next(g for g in m.groups() if g).lower()
+        if w not in ("u.s", "non-small", "first-line", "second-line", "long-term", "short-term", "once-daily"):
+            out.add(w)
+    return out
+
+
+def same_drug(title, snip):
+    """False only when both name drugs and none match: then the headline is about a different product."""
+    a, b = drug_words(title), drug_words(snip)
+    if not a or not b:
+        return True
+    return bool(a & b) or any(x in (snip or "").lower() for x in a) or any(x in (title or "").lower() for x in b)
 
 
 def _names_in(title, t, names):
@@ -463,9 +492,13 @@ def mark_decided(state, t, title, today=None, names=None):
     fc = state.setdefault("_fdacal", {"ev": {}, "docs": []})
     m = fc.setdefault("decided", {})
     changed = False
+    snips = {e["date"]: e.get("snip", "") for e in (fc.get("ev") or {}).values() if e["t"] == t}
     for iso in _fda_dates(state, t):
         delta = (datetime.strptime(iso, "%Y-%m-%d").date() - today).days
         k = f"{t}:{iso}"
+        if not same_drug(title, snips.get(iso, "")):
+            log.info("FDA calendar: decision headline names a different drug; date kept open")
+            continue
         if DECIDED_WINDOW[0] <= delta <= DECIDED_WINDOW[1] and k not in m:
             m[k] = {"title": title[:200], "at": today.isoformat(), "approved": not REJECTED_RE.search(title)}
             changed = True

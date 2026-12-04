@@ -335,31 +335,69 @@ def message(res, held, mine, scored_total, money_line=""):
     return "\n".join(lines)
 
 
-def my_events(state, held, today, monday):
-    """📅 lines for the owner's stocks: FDA dates and trial windows. Every day: within 3 days / windows ending
-    within 7 days; Mondays: everything in the next 30 days."""
+FULL_EVERY = 2      # days between the full 30-day 📅 list (owner 2026-12-04: "every two days", not only Mondays)
+
+
+def _when(iso, today):
+    d = date.fromisoformat(iso)
+    n = (d - today).days
+    day = "TODAY" if n == 0 else ("tomorrow" if n == 1 else d.strftime("%a %b %d").replace(" 0", " "))
+    if n > 1:
+        day += f" (in {n} days)"
+    if d.weekday() >= 5:     # FDA dates on a weekend: the news usually comes Friday evening or Monday
+        day += " — weekend: news may come Fri after the close or Mon"
+    return day
+
+
+def my_events(state, held, today, full):
+    """📅 lines for the owner's stocks: FDA dates and trial windows. Every list: within 3 days / windows ending within
+    7 days; full lists (every FULL_EVERY days): everything in the next 30 days."""
     fc = state.get("_fdacal") or {}
     done = set(catalysts.missed_keys(state)) | set(catalysts.decided_keys(state))
     out = []
-    horizon = 30 if monday else 3
+    horizon = 30 if full else 3
     for k, e in sorted((fc.get("ev") or {}).items(), key=lambda kv: kv[1]["date"]):
         if e["t"] not in held or k in done:
             continue
         d = (date.fromisoformat(e["date"]) - today).days
         if 0 <= d <= horizon:
-            when = "TODAY" if d == 0 else ("tomorrow" if d == 1 else datetime.strptime(e["date"], "%Y-%m-%d").strftime("%b %d"))
-            out.append(f"📅 ★ <b>${html.escape(e['t'])}</b> FDA decision {when}")
+            drug = sorted(catalysts.drug_words(e.get("snip", "")))
+            what = f"FDA decision{' on ' + html.escape(drug[0]) if drug else ''}"
+            out.append(f"📅 ★ <b>${html.escape(e['t'])}</b> {what} {_when(e['date'], today)}")
     ro = state.get("_readouts") or {}
     told = ro.get("told") or {}
+    seen = set()
     for e in sorted((ro.get("ev") or {}).values(), key=lambda e: e["b"]):
-        if e["t"] not in held or not e.get("lead"):
-            continue
+        if e["t"] not in held or e.get("out") or readouts_follow_up(e):
+            continue                  # every trial of a stock the owner holds counts, not only the lead one
         a, b = date.fromisoformat(e["a"]), date.fromisoformat(e["b"])
         if told.get(e["t"], "") >= e["a"]:
             continue                  # results (or a move on them) already reported
-        if a <= today + timedelta(days=horizon) and today <= b and ((b - today).days <= 7 or monday):
-            out.append(f"📅 ★ <b>${html.escape(e['t'])}</b> trial results due ({html.escape(e['when'][:25])})")
-    return out[:8]
+        key = (e["t"], (e.get("drug") or "").lower(), e["a"], e["b"])
+        if key in seen:
+            continue                  # the same trial read from two filings
+        if a <= today + timedelta(days=horizon) and today <= b and ((b - today).days <= 7 or full):
+            seen.add(key)
+            drug = (e.get("drug") or "")[:30]
+            due = (f"any day now, by {b.strftime('%b %d').replace(' 0', ' ')}" if a <= today else
+                   f"expected {a.strftime('%b')}–{b.strftime('%b %Y')}" if a.month != b.month or a.year != b.year
+                   else f"expected {b.strftime('%b %Y')}")
+            out.append(f"📅 ★ <b>${html.escape(e['t'])}</b> trial results {('(' + html.escape(drug) + ') ') if drug else ''}"
+                       f"{due}")
+    return out[:10]
+
+
+def readouts_follow_up(e):
+    try:
+        import readouts
+        return readouts.follow_up(e)
+    except Exception:
+        return False
+
+
+def full_due(st, today):
+    last = st.get("mine_full")
+    return not last or (today - date.fromisoformat(last)).days >= FULL_EVERY
 
 
 # ---------------------------------------------------------------- watcher
@@ -379,7 +417,7 @@ class MorningWatch:
             res, self.thread, self.result = self.result, None, None
             if res:
                 return self.finish(st, res, state)
-            return False
+            return self.events_only(st, state)    # the picks failed: still send the 📅 lines
         if self.thread:
             return False
         loc = extras.local_now()
@@ -429,10 +467,27 @@ class MorningWatch:
             tot[0] += sum(1 for _, ch in res["score"] if abs(ch) >= HIT)
             tot[1] += len(res["score"])
         today = date.fromisoformat(res["day"])
-        mine = my_events(state, self.held, today, today.weekday() == 0)
+        full = full_due(st, today)
+        mine = my_events(state, self.held, today, full)
+        if full:
+            st["mine_full"] = today.isoformat()
+            if mine:
+                mine = ["📅 <b>Your stocks, next 30 days:</b>"] + mine
         money = ((state.get("_paper") or {}).get("money_line") or "")
         text = message(res, self.held, mine, tuple(tot), money)
         self.send(text, False)
         st["last"] = {"day": res["day"], "syms": [p["ticker"] for p in res["picks"]]}
         log.info("Morning list sent: %d picks from %d candidates", len(res["picks"]), res["n_cands"])
+        return True
+
+    def events_only(self, st, state):
+        today = _ny_now().date()
+        full = full_due(st, today)
+        mine = my_events(state, self.held, today, full)
+        if not mine:
+            return False
+        if full:
+            st["mine_full"] = today.isoformat()
+        self.send(f"📅 <b>Your stocks' coming events</b> · {_ny_now().strftime('%a %b %d')}\n" + "\n".join(mine), False)
+        log.info("Morning list failed; events sent alone")
         return True
