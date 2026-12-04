@@ -11,6 +11,8 @@ import json
 import logging
 import os
 import re
+import threading
+from datetime import datetime, timezone
 
 try:
     import learn
@@ -20,8 +22,164 @@ except ImportError:  # phone copy without learn.py
 log = logging.getLogger("bot")
 
 API_KEY = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-AI_MODEL = os.environ.get("AI_MODEL", "claude-opus-5-5").strip() or "claude-opus-5-5"
 FALLBACK_OK = ("claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5")
+
+# Two tiers (owner 2026-12-04): Sonnet for simple sorting (news impact, contracts, outlook, learning, activist,
+# movers), Opus for judgment calls (🔭 morning ranking, buyout checks, 🤖 filing summaries, 🧬 trial dates).
+# The old AI_MODEL env (server launch.py sets Haiku) is ignored on purpose; use AI_MODEL_SIMPLE / AI_MODEL_JUDGE.
+CHEAP_MODEL = "claude-haiku-5-5"
+MODELS = {"simple": os.environ.get("AI_MODEL_SIMPLE", "").strip() or "claude-sonnet-5-5",
+          "judge": os.environ.get("AI_MODEL_JUDGE", "").strip() or "claude-opus-5-5"}
+AI_MODEL = MODELS["simple"]          # kept for older code paths / status line
+# 💳 Credits (owner 2026-12-04): the API can't tell the bot the Console balance, so the owner sets it after each
+# top-up (ai_balance.json {"usd": N}, helper alertbot-set-ai-balance); the bot subtracts what it spends since then
+# and posts one 💳 when the estimate falls below LOW_USD. An API "credit balance is too low" error posts at once.
+try:
+    LOW_USD = float(os.environ.get("AI_LOW_BALANCE_USD", "0.5"))
+except ValueError:
+    LOW_USD = 0.5
+PRICES = {  # US$ per 1M tokens: (input, output)
+    "claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.0, 10.0), "claude-sonnet-5": (2.0, 10.0),
+    "claude-opus-5-5": (4.0, 20.0), "claude-opus-5": (5.0, 25.0), "claude-opus-4-8": (5.0, 25.0),
+    "claude-fable-5-1": (10.0, 50.0)}
+_DIR = os.path.dirname(os.environ.get("STATE_FILE") or os.path.abspath(__file__))
+SPEND_FILE = os.path.join(_DIR, "ai_spend.json")
+BALANCE_FILE = os.path.join(_DIR, "ai_balance.json")
+_spend_lock = threading.Lock()
+_spend = None
+_bal = {"mtime": None}
+OUT_OF_CREDIT = {"at": None}      # set when the API refuses for an empty balance
+
+
+def _month(now=None):
+    return (now or datetime.now(timezone.utc)).strftime("%Y-%m")
+
+
+def spend(now=None):
+    """{'month', 'usd', 'by': {model: usd}, 'calls', 'total' (all-time), 'fund': {...}} (loads once from disk)."""
+    global _spend
+    with _spend_lock:
+        if _spend is None:
+            try:
+                with open(SPEND_FILE) as f:
+                    _spend = json.load(f)
+            except (OSError, ValueError):
+                _spend = {}
+        if _spend.get("month") != _month(now):
+            _spend.update(month=_month(now), usd=0.0, by={}, calls=0)
+        _spend.setdefault("total", 0.0)
+        return _spend
+
+
+def _save():
+    try:
+        tmp = SPEND_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(_spend, f)
+        os.replace(tmp, SPEND_FILE)
+    except OSError as e:
+        log.warning("AI spend: could not save (%s)", e)
+
+
+def model_for(kind, now=None):
+    return MODELS.get(kind, MODELS["simple"])
+
+
+def record(model, usage, now=None):
+    """Add one response's cost (usage = resp.usage) to this month's and the all-time total."""
+    pin, pout = PRICES.get(model, PRICES["claude-opus-5"])
+    inp = (getattr(usage, "input_tokens", 0) or 0) + (getattr(usage, "cache_creation_input_tokens", 0) or 0) * 1.25
+    inp += (getattr(usage, "cache_read_input_tokens", 0) or 0) * 0.1
+    usd = (inp * pin + (getattr(usage, "output_tokens", 0) or 0) * pout) / 1e6
+    s = spend(now)
+    with _spend_lock:
+        s["usd"] = round(s["usd"] + usd, 6)
+        s["total"] = round(s["total"] + usd, 6)
+        s["by"][model] = round(s["by"].get(model, 0.0) + usd, 6)
+        s["calls"] = s.get("calls", 0) + 1
+        _save()
+    return usd
+
+
+def _no_credit(e):
+    return "credit balance" in str(e).lower()
+
+
+def call(client, kind, kwargs):
+    """One Messages call on the tier's model, with server-side fallbacks where the model supports them; records the
+    cost. kind = 'simple' or 'judge'."""
+    model = model_for(kind)
+    kwargs = dict(kwargs, model=model)
+    try:
+        if model in FALLBACK_OK:
+            resp = client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
+        else:
+            resp = client.messages.create(**kwargs)
+    except Exception as e:
+        if _no_credit(e) and OUT_OF_CREDIT["at"] is None:
+            OUT_OF_CREDIT["at"] = datetime.now(timezone.utc)
+            log.warning("AI: credit balance too low")
+        raise
+    OUT_OF_CREDIT["at"] = None
+    try:
+        record(getattr(resp, "model", None) or model, resp.usage)
+    except Exception as e:  # never let bookkeeping break an alert
+        log.warning("AI spend: not recorded (%s)", e)
+    return resp
+
+
+def balance(now=None):
+    """Estimated credits left in US$, or None when the owner hasn't set a balance yet. Re-reads ai_balance.json when
+    it changes; a new value starts counting from the spend at that moment."""
+    s = spend(now)
+    try:
+        mt = os.path.getmtime(BALANCE_FILE)
+    except OSError:
+        return None
+    if mt != _bal["mtime"]:
+        try:
+            with open(BALANCE_FILE) as f:
+                usd = float(json.load(f)["usd"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        _bal["mtime"] = mt
+        with _spend_lock:
+            if (s.get("fund") or {}).get("mtime") != mt:   # a fresh top-up note: count from now, warn again later
+                s["fund"] = {"usd": usd, "at_total": s["total"], "mtime": mt, "warned": False}
+                _save()
+    f = s.get("fund")
+    return None if not f else round(f["usd"] - (s["total"] - f["at_total"]), 4)
+
+
+def budget_line(now=None):
+    s, b = spend(now), balance(now)
+    left = f" · credits left ≈ ${b:.2f}" if b is not None else " · credits left: not set"
+    return f"🤖 AI spend {s['month']}: ${s['usd']:.2f}{left}"
+
+
+class BudgetWatch:
+    """💳 one message when the estimated credits fall below LOW_USD (again after each top-up), and one when the API
+    refuses for an empty balance."""
+    TOPUP = "Top up at platform.claude.com → Billing, then tell Claude the new balance."
+
+    def __init__(self, send):
+        self.send = send
+        self.out_sent = False
+
+    def check(self, state):
+        b = balance()
+        f = spend().get("fund")
+        if b is not None and f and b < LOW_USD and not f.get("warned"):
+            with _spend_lock:
+                f["warned"] = True
+                _save()
+            self.send(f"💳 <b>Claude credits low</b>: about ${max(b, 0):.2f} left (bot's estimate). {self.TOPUP}", False)
+        if OUT_OF_CREDIT["at"] and not self.out_sent:
+            self.out_sent = True
+            self.send(f"💳⚠️ <b>Claude credits ran out</b> — AI checks now use keyword rules only. {self.TOPUP}", False)
+        elif not OUT_OF_CREDIT["at"]:
+            self.out_sent = False
+        return False
 
 # ---------------------------------------------------------------- keyword rules
 POS = re.compile(
@@ -266,10 +424,7 @@ def _ai(items, companies):
         messages=[{"role": "user", "content": "Classify each headline:\n" + json.dumps(payload, ensure_ascii=False)}],
         output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}},
     )
-    if AI_MODEL in FALLBACK_OK:
-        resp = _client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
-    else:
-        resp = _client.messages.create(**kwargs)
+    resp = call(_client, "simple", kwargs)
     if resp.stop_reason in ("refusal", "max_tokens"):
         raise RuntimeError(f"stop_reason={resp.stop_reason}")
     text = next(b.text for b in resp.content if b.type == "text")

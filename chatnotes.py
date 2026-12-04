@@ -99,6 +99,10 @@ def _ask(body, facts, model=None):
         resp = client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
     else:
         resp = client.messages.create(**kwargs)
+    try:
+        impact.record(model, resp.usage)   # counts toward the monthly AI cap
+    except Exception:
+        pass
     if resp.stop_reason in ("refusal", "max_tokens"):
         raise RuntimeError(resp.stop_reason)
     return json.loads(next(b.text for b in resp.content if b.type == "text"))

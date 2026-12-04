@@ -86,14 +86,11 @@ def _ask(text, company, form, items):
     import impact
     import anthropic
     client = anthropic.Anthropic(api_key=impact.API_KEY, max_retries=2, timeout=90)
-    kwargs = dict(model=impact.AI_MODEL, max_tokens=700, system=SYSTEM,
+    kwargs = dict(model=impact.AI_MODEL, max_tokens=4000, system=SYSTEM,
                   messages=[{"role": "user", "content": json.dumps(
                       {"company": company, "form": form, "items": items, "filing_text": text}, ensure_ascii=False)}],
                   output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}})
-    if impact.AI_MODEL in impact.FALLBACK_OK:
-        resp = client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
-    else:
-        resp = client.messages.create(**kwargs)
+    resp = impact.call(client, "judge", kwargs)
     if resp.stop_reason in ("refusal", "max_tokens"):
         raise RuntimeError(f"stop_reason={resp.stop_reason}")
     return json.loads(next(b.text for b in resp.content if b.type == "text"))

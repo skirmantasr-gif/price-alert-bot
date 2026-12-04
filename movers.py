@@ -430,10 +430,7 @@ def explain(movers, market=None):
                   messages=[{"role": "user", "content": "Why did these move?\n" + json.dumps(
                       {"market_median_pct": market, "stocks": payload}, ensure_ascii=False)}],
                   output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}})
-    if impact.AI_MODEL in impact.FALLBACK_OK:
-        resp = _client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
-    else:
-        resp = _client.messages.create(**kwargs)
+    resp = impact.call(_client, "simple", kwargs)
     if resp.stop_reason in ("refusal", "max_tokens"):
         raise RuntimeError(f"stop_reason={resp.stop_reason}")
     text = next(b.text for b in resp.content if b.type == "text")

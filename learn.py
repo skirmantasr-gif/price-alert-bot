@@ -332,10 +332,7 @@ def _ai_review(groups, ev, old_lessons):
         messages=[{"role": "user", "content": "Track record:\n" + json.dumps(payload, ensure_ascii=False)}],
         output_config={"effort": "medium", "format": {"type": "json_schema", "schema": REVIEW_SCHEMA}},
     )
-    if impact.AI_MODEL in impact.FALLBACK_OK:
-        resp = _client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
-    else:
-        resp = _client.messages.create(**kwargs)
+    resp = impact.call(_client, "simple", kwargs)
     if resp.stop_reason in ("refusal", "max_tokens"):
         raise RuntimeError(f"stop_reason={resp.stop_reason}")
     data = json.loads(next(b.text for b in resp.content if b.type == "text"))

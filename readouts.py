@@ -197,10 +197,7 @@ def ask(company, form, filed, text, known):
               messages=[{"role": "user", "content": json.dumps(
                   {"company": company, "form": form, "filed": filed, "known": known, "text": text}, ensure_ascii=False)}],
               output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}})
-    if impact.AI_MODEL in impact.FALLBACK_OK:
-        r = client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kw)
-    else:
-        r = client.messages.create(**kw)
+    r = impact.call(client, "judge", kw)
     if r.stop_reason in ("refusal", "max_tokens"):
         raise RuntimeError(f"stop_reason={r.stop_reason}")
     return json.loads(next(b.text for b in r.content if b.type == "text"))

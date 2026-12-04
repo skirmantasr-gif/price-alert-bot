@@ -1101,10 +1101,7 @@ class BuyoutWatch:
                           [{"id": i, "headline": h["title"], "source": h["source"]} for i, h in enumerate(heads)],
                           ensure_ascii=False)}],
                       output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}})
-        if impact.AI_MODEL in impact.FALLBACK_OK:
-            resp = client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
-        else:
-            resp = client.messages.create(**kwargs)
+        resp = impact.call(client, "judge", kwargs)
         if resp.stop_reason in ("refusal", "max_tokens"):
             raise RuntimeError(f"stop_reason={resp.stop_reason}")
         return json.loads(next(b.text for b in resp.content if b.type == "text"))
@@ -1116,10 +1113,7 @@ class BuyoutWatch:
                           [{"id": i, "headline": h["title"], "source": h["source"]} for i, h in enumerate(heads)],
                           ensure_ascii=False)}],
                       output_config={"effort": "low", "format": {"type": "json_schema", "schema": DISCOVERY_SCHEMA}})
-        if impact.AI_MODEL in impact.FALLBACK_OK:
-            resp = client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
-        else:
-            resp = client.messages.create(**kwargs)
+        resp = impact.call(client, "judge", kwargs)
         if resp.stop_reason in ("refusal", "max_tokens"):
             raise RuntimeError(f"stop_reason={resp.stop_reason}")
         return json.loads(next(b.text for b in resp.content if b.type == "text")).get("targets", [])

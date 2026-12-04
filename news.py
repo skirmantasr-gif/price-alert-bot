@@ -864,7 +864,7 @@ class NewsWatcher:
         s.append("SEC EDGAR + insider trades" if SEC_CONTACT else "SEC EDGAR off (no SEC_CONTACT)")
         s.append(f"contract wins (🏛️, 🚨 from {impact.money(CONTRACT_MIN)})" +
                  (" + USAspending.gov federal awards" if USASPENDING_ON else ""))
-        return ", ".join(s) + ". Impact guesses: " + (f"AI ({impact.AI_MODEL})" if impact.ai_enabled() else "keyword rules")
+        return ", ".join(s) + ". Impact guesses: " + (f"AI ({impact.MODELS['simple']} + {impact.MODELS['judge']} for judgment calls)" if impact.ai_enabled() else "keyword rules")
 
     def _fetch(self, name, fn, *args):
         # Failures are tracked per source+ticker ("Google:ORCL"), but the warning is sent once per

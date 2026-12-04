@@ -310,6 +310,15 @@ def split_message(text, limit=None):
     return parts
 
 
+def _ai_line():
+    """☀️ line with this month's AI spend and the estimated credits left (empty when impact.py is missing or old)."""
+    try:
+        import impact
+        return [impact.budget_line()] if impact.ai_enabled() and hasattr(impact, "budget_line") else []
+    except Exception:
+        return []
+
+
 def send_telegram(text, silent=None, chat=None):
     """silent=None: decide from the message type (routine news / filings arrive without sound)."""
     if silent is None:
@@ -1030,7 +1039,7 @@ def main():
                if HEARTBEAT_ROLE != "phone" and insights.HourlyInsights.enabled(TICKERS) else None)
     heartbeat = extras.Heartbeat(
         HEARTBEAT_ROLE, telegram_api, send_telegram, thirdparty_ok=lambda: (thirdparty_on if TP_COOKIE else None),
-        daily_extra=(lambda st: ([mood.line(mood.get(st, http_get_json))] if mood else []) + [extras.fail_line(st), netgate.status_line()] + ([fresh_mod.line(st)] if fresh_mod else [])
+        daily_extra=(lambda st: ([mood.line(mood.get(st, http_get_json))] if mood else []) + [extras.fail_line(st), netgate.status_line()] + ([fresh_mod.line(st)] if fresh_mod else []) + _ai_line()
                      + (options.daily_lines(TICKERS) if options else [])
                      + (context.daily_lines(TICKERS) if context else []))
         if HEARTBEAT_ROLE != "phone" else None)
@@ -1112,6 +1121,13 @@ def main():
         fresh_mod = None
     fresh_watch = (fresh_mod.FreshWatch(send_telegram)
                    if fresh_mod and HEARTBEAT_ROLE != "phone" and fresh_mod.FreshWatch.enabled() else None)
+    try:
+        import impact as impact_mod
+    except ImportError:
+        impact_mod = None
+    ai_budget = (impact_mod.BudgetWatch(send_telegram)
+                 if impact_mod and HEARTBEAT_ROLE != "phone" and getattr(impact_mod, "BudgetWatch", None)
+                 and impact_mod.ai_enabled() else None)
     # 🔭 11:00 LT "might move today" list → 💼 channel (owner 2026-12-04)
     am_watch = (morning.MorningWatch(lambda text, silent: send_telegram(text, silent, HOLD_CHAT), HELD)
                 if morning and HOLD_CHAT and HEARTBEAT_ROLE != "phone" and morning.MorningWatch.enabled() else None)
@@ -1143,6 +1159,8 @@ def main():
             checks.append(("Options history", opt_hist.check))
         if fresh_watch:
             checks.append(("Freshness", fresh_watch.check))
+        if ai_budget:
+            checks.append(("AI budget", ai_budget.check))
         if fda_cal:
             checks.append(("FDA calendar", fda_cal.check))
         if ev_res:
