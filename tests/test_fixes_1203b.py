@@ -1,5 +1,5 @@
-"""2026-12-03 💼 "My positions" channel: alerts about held stocks are copied there; held stocks that the shared
-watchlist doesn't cover alert ONLY there. Made-up tickers and chat ids."""
+"""💼 "My positions" channel: held stocks that the shared watchlist doesn't cover alert ONLY there. Since 2026-12-04
+nothing is copied any more (owner: "the information duplicates in two channels"). Made-up tickers and chat ids."""
 import unittest
 from unittest import mock
 
@@ -27,9 +27,9 @@ class HoldRouting(unittest.TestCase):
     def chats(self):
         return [c for c, _ in self.calls]
 
-    def test_watched_and_held_goes_to_both(self):
+    def test_watched_and_held_goes_only_to_main(self):
         bot.send_telegram("🟢📈 <b>$ZNTX</b> UP +2.1%\nPrice: $5", True)
-        self.assertEqual(self.chats(), [MAIN, HOLD])
+        self.assertEqual(self.chats(), [MAIN])
 
     def test_held_only_goes_only_to_hold_channel(self):
         bot.send_telegram("🔴📉 <b>$AAA</b> DOWN -2.4%\nPrice: $3", True)
@@ -39,12 +39,13 @@ class HoldRouting(unittest.TestCase):
         bot.send_telegram("🟢📈 <b>$BBB</b> UP +2.0%", True)
         self.assertEqual(self.chats(), [MAIN])
 
-    def test_other_channel_copied_but_not_practice(self):
+    def test_other_channels_not_copied(self):
         bot.send_telegram("👥 INSIDER CLUSTER BUY $ZNTX", True, CONTRACTS)
         bot.send_telegram("🧪 practice bought $ZNTX", True, PAPER)
-        self.assertEqual(self.chats(), [CONTRACTS, HOLD, PAPER])
+        bot.send_telegram("👥 INSIDER CLUSTER BUY $AAA", True, CONTRACTS)
+        self.assertEqual(self.chats(), [CONTRACTS, PAPER, CONTRACTS])
 
-    def test_ticker_only_in_later_lines_not_copied(self):
+    def test_ticker_only_in_later_lines_stays_main(self):
         bot.send_telegram("🧭 Hourly outlook\n$ZNTX may go up", True)
         self.assertEqual(self.chats(), [MAIN])
 

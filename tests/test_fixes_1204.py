@@ -78,16 +78,13 @@ class BuyPrice(unittest.TestCase):
 
 
 class PracticeCopy(unittest.TestCase):
-    def test_copy_held_practice_trades(self):
+    def test_practice_trades_not_copied_any_more(self):     # owner 2026-12-04: no duplicates in 💼
         calls = []
         with mock.patch.object(bot, "telegram_call", lambda m, p, chat=None: calls.append((chat, p["text"])) or True), \
                 mock.patch.object(bot, "HOLD_CHAT", "-100999"), mock.patch.object(bot, "PAPER_CHAT_ID", "-100555"), \
                 mock.patch.object(bot, "HELD", {"ZNTX"}), mock.patch.object(bot, "HOLD_ONLY", []):
-            bot.send_telegram("🧪 <b>Practice trade</b>\n🟢 Bought <b>$ZNTX</b> €10 at 5\n🟢 Bought <b>$BBB</b> €10 at 2\n"
-                              "<i>Now: …</i>", False, "-100555")
-        self.assertEqual([c for c, _ in calls], ["-100555", "-100999"])
-        self.assertIn("$ZNTX", calls[1][1])
-        self.assertNotIn("$BBB", calls[1][1])
+            bot.send_telegram("🧪 <b>Practice trade</b>\n🟢 Bought <b>$ZNTX</b> €10 at 5\n<i>Now: …</i>", False, "-100555")
+        self.assertEqual([c for c, _ in calls], ["-100555"])
 
 
 if __name__ == "__main__":
