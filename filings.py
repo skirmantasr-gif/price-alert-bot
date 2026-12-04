@@ -19,7 +19,7 @@ ON = os.environ.get("FILING_SUMMARY", "true").lower() == "true"
 SEC_CONTACT = os.environ.get("SEC_CONTACT", "").strip()
 ITEMS = {"1.01", "1.02", "1.03", "2.01", "2.03", "2.05", "2.06", "3.01", "3.02", "4.02", "5.01", "7.01", "8.01"}
 FORMS = re.compile(r"^(6-K|424B\d|S-1|S-3|F-1|F-3)", re.I)
-EXHIBIT = re.compile(r"(ex-?99|ex-?10|ex-?1\b|ex-?4|press|pr\d|ex99|ex10)", re.I)
+EXHIBIT = re.compile(r"(ex(h|hibit)?[-_]?(99|10|1\b|4)|press|pr\d|release)", re.I)
 DOC_BYTES = 400_000
 TEXT_LIMIT = 30_000
 MAX_DOCS = 3

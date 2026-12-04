@@ -192,6 +192,12 @@ _UNTRADABLE_MARKETS = {"Taiwan", "South Korea", "India"}
 SCAN_MARKETS = [m for m in MARKETS if not (TRADABLE_ONLY and m[0] in _UNTRADABLE_MARKETS)]
 
 
+
+def cap_pct(ratio):
+    """'12%', '0.4%', '<0.1%' — a $100M contract at a $20B company is not '0%' (DRS, owner proofread 2026-11-25)."""
+    p = ratio * 100
+    return f"{p:.0f}%" if p >= 9.5 else f"{p:.1f}%" if p >= 0.1 else "<0.1%"
+
 def tradable(sym):
     return _split(sym)[1] not in NOT_ON_PLATFORMS
 
@@ -1079,7 +1085,7 @@ class ContractScanner:
             if learn and self.state is not None:
                 try:
                     learn.record(self.state, "contract", sym, "up", "high" if big else "low", "rules",
-                                 f"{r['kind']} {ratio * 100:.0f}% of cap" + ("" if tradable(sym) else " (not tradable)"),
+                                 f"{r['kind']} {cap_pct(ratio)} of cap" + ("" if tradable(sym) else " (not tradable)"),
                                  self.yahoo.price(sym))
                 except Exception as e:
                     log.warning("Contract learning record failed: %s", type(e).__name__)
@@ -1180,7 +1186,7 @@ class ContractScanner:
         cur = r["currency"].upper()
         orig = "" if cur == "USD" else f" ({r['amount']:,.0f} {html.escape(cur)})"
         lines = [f"{'🚨' if big else ''}🏛️ <b>{html.escape(name)}</b> ({html.escape(sym)} · {market} · cap {fmt_usd(cap)})",
-                 f"Won <b>{fmt_usd(usd)}</b>{orig} — <b>{ratio * 100:.0f}% of market cap</b>",
+                 f"Won <b>{fmt_usd(usd)}</b>{orig} — <b>{cap_pct(ratio)} of market cap</b>",
                  f"{kind}" + (f" · Buyer: {html.escape(r['buyer'][:80])}" if r["buyer"] else "")]
         if r.get("shared"):
             lines.append("👥 Shared by several winners — this company's own share is unknown (the % above is the "

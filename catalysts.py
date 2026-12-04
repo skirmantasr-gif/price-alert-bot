@@ -710,7 +710,8 @@ def scorecard(rows, kind):
         return ""
     big = sum(1 for x in r if abs(x["move"]) * 100 > x["imp"])
     ratio = statistics.median(abs(x["move"]) * 100 / x["imp"] for x in r)
-    return (f"📒 Scorecard ({'FDA decisions' if kind == 'fda' else 'earnings'}, {len(r)} so far): moved more than "
+    name = {"fda": "FDA decisions", "fda_missed": "missed FDA dates", "earnings": "earnings"}.get(kind, kind)
+    return (f"📒 Scorecard ({name}, {len(r)} so far): moved more than "
             f"options priced in {big} of {len(r)} · typical move = {ratio:.1f}× the priced move")
 
 
@@ -834,6 +835,7 @@ def options_day(iso):
 NEWS_BEFORE, NEWS_AFTER = 30, 14          # follow a stock from 30 days before its FDA date to 14 days after
 NEWS_SECONDS, SEC_SECONDS = 300, 900
 NEWS_MAX_AGE_H = 48
+FDA_NEWS_PER_DAY = 3        # owner proofread 2026-11-25: BBIO's approval came as ~10 headlines
 FDA_NEWS = re.compile(r"\bFDA\b|approv\w*|PDUFA|complete response|\bCRL\b|action date|advisory committee|"
                       r"\b(BLA|NDA|sNDA|sBLA)\b|refus\w*|reject\w*|delay\w*|extend\w*|will not (meet|take action)", re.I)
 FDA_LOUD = re.compile(r"approv\w*|complete response|\bCRL\b|reject\w*|refus\w*|will not (meet|take action)|"
@@ -953,6 +955,14 @@ class FdaNewsWatch:
                 if first:
                     continue
                 changed |= mark_news(state, t, h["title"], now.date())
+                cnt = fn.setdefault("cnt", {})
+                ck = f"{t}:{now.date().isoformat()}"
+                if cnt.get(ck, 0) >= FDA_NEWS_PER_DAY:
+                    log.info("FDA news: daily limit for this stock reached; headline skipped")
+                    continue
+                cnt[ck] = cnt.get(ck, 0) + 1
+                for old in [x for x in cnt if x.split(":")[-1] < (now.date() - timedelta(days=3)).isoformat()]:
+                    del cnt[old]
                 loud = bool(FDA_LOUD.search(h["title"]))
                 link = h["link"] if h["link"].startswith(("https:", "http:")) else ""
                 self.send(f"💊{'🚨' if loud else '📰'} <b>${html.escape(t)}</b> FDA news (FDA date {when})\n"

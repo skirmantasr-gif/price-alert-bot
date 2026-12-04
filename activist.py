@@ -177,8 +177,9 @@ def lines(d, amended=False):
     if not d:
         return []
     who = d.get("who")
-    name = d["filers"][0] if d.get("filers") else "?"
-    head = (f"🦈 <b>Known activist: {html.escape(who)}</b>" if who else f"👤 Filed by: {html.escape(name)}")
+    name = d["filers"][0] if d.get("filers") else ""
+    head = (f"🦈 <b>Known activist: {html.escape(who)}</b>" if who else
+            f"👤 Filed by: {html.escape(name)}" if name else "👤 13D details")   # no "Filed by: ?" (proofread 11-25)
     bits = []
     if d.get("pct") is not None:
         bits.append(f"{d['pct']:.2f}% stake")

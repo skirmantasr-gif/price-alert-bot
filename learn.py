@@ -58,8 +58,15 @@ def _st(state):
 
 def _clean(text, n):
     text = re.sub(r"https?://\S+|www\.\S+", "", str(text or ""))
+    # internal field names the AI sometimes copies ("(right_of_all_pct)", "hit_rate_pct") — owner proofread 2026-11-25
+    text = re.sub(r"\s*\(\s*[a-z]+(?:_[a-z]+)+\s*\)|\b[a-z]+(?:_[a-z]+)+\b", "", str(text))
     text = re.sub(r"[<>`]", "", " ".join(text.split()))
-    return text[:n]
+    text = re.sub(r"\s+([.,;:])", r"\1", text)
+    if len(text) <= n:
+        return text
+    cut = text[:n]
+    end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    return cut[:end + 1] if end >= n // 3 else cut.rsplit(" ", 1)[0] + "…"
 
 
 def _last_price(ticker):
