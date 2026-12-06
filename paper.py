@@ -11,6 +11,12 @@ Portfolios (each starts with €100, run side by side on the same alerts):
            2026-11-15. Own SLOWER exits (EXITS below): studies find the insider edge builds over months, so the
            3% profit lock would cut it off. Since 2026-11-20 (4-year backtest): no stop, no target, sold after 90 days.
            Insider signals go ONLY here (the other four keep their original rules).
+  ext      ⏰ same signals as 👍 Likely+, but it can also buy and sell in the US pre-market (04:00-09:30 New York)
+           and after-hours (16:00-20:00), as Trading 212 allows (owner 2026-12-06). Started as an exact copy of 👍,
+           so the difference shows whether acting before the open / after the close helps. Extended-hours fills
+           pay EXT_SLIP_X x the normal spread (thin trading). Not the 23/5 overnight session (20:00-04:00): Yahoo
+           has no overnight prices to fill at, and Trading 212 offers it only for the most liquid stocks.
+           Caveat: Trading 212 has extended hours only for some US stocks; the test assumes every US stock.
   + benchmark: the same €100 in the S&P 500 (SPY) from the start date
 
 Rules (same for all):
@@ -107,6 +113,7 @@ PORTFOLIOS = {
     "outlook": ("🧭 Hourly outlook", lambda s: s["d"] == "up" and s["c"] in ("medium", "high") and s["src"] == "outlook"),
     "calm": ("🌡️ Mood-filtered", lambda s: s["d"] == "up" and s["c"] in ("medium", "high") and s["src"] != "outlook"
              and s.get("mood") != "defensive"),
+    "ext": ("⏰ Extended hours", lambda s: s["d"] == "up" and s["c"] in ("medium", "high") and s["src"] != "outlook"),
     "insider": ("👥 Insider clusters", lambda s: s["d"] == "up" and s["src"] == "insider" and not insider_no_edge(s)),
 }
 ONLY = {"insider": "insider"}  # source traded by ONE portfolio only (never reaches the other rules)
@@ -145,7 +152,9 @@ def exits(key):
 # Portfolios that no longer open new trades (still scored; open trades close by their normal rules).
 # 🧭 outlook: profit factor 0.31 and -1.5% vs S&P +2.5% after its first week (owner 2026-11-15).
 PAUSED = {"outlook": "2026-11-15"}
-CLONE = {"calm": "likely"}  # a portfolio added later starts as an exact copy of this one (fair comparison)
+CLONE = {"calm": "likely", "ext": "likely"}
+EXT = {"ext"}       # portfolios that trade on pre-market / after-hours prices too (data_ext)
+EXT_SLIP_X = 2.0    # spread multiplier for fills outside regular hours  # a portfolio added later starts as an exact copy of this one (fair comparison)
 MOOD_GATED = {"calm": "likely"}  # buys skipped only because of the mood are logged ("⏭️ Skipped")
 SRC = {"news": "news", "sec": "SEC", "gov": "US contract", "contract": "contract win", "outlook": "outlook",
        "insider": "insider cluster"}
@@ -277,7 +286,8 @@ def _first_bar(bars, t):
 def _sell(pf, tk, price, at, now, why, data=None):
     pos = pf["open"].pop(tk)
     if data:
-        price *= 1 - slip(data(tk), price)
+        d = data(tk)
+        price *= 1 - slip(d, price) * (EXT_SLIP_X if int(at) in (d or {}).get("ext_ts", ()) else 1)
     ret = price / pos["p0"] - 1
     vs = None
     if data and tk != BENCH:
@@ -344,9 +354,12 @@ def on_signal(st, sig, now=None):
                 _log(pf, now, a="skip", tk=tk, why="market mood defensive")
 
 
-def step(st, now, data):
-    """Fill waiting orders and apply exits, using only regular-session prices up to `now`."""
+def step(st, now, data, data_ext=None):
+    """Fill waiting orders and apply exits, using only regular-session prices up to `now`
+    (⏰ EXT portfolios: data_ext, which also has pre-market / after-hours bars)."""
+    data_all = data
     for key, pf in st["pf"].items():
+        data = data_ext if (key in EXT and data_ext) else data_all
         ex = exits(key)
         pf.setdefault("pending", {})
         for tk, o in list(pf["pending"].items()):
@@ -356,7 +369,7 @@ def step(st, now, data):
             size = o.get("eur", SIZE_EUR)
             if b:
                 pf["pending"].pop(tk)
-                fill = b[1] * (1 + slip(d, b[1]))
+                fill = b[1] * (1 + slip(d, b[1]) * (EXT_SLIP_X if b[0] in (d or {}).get("ext_ts", ()) else 1))
                 ap = o.get("alert_p")
                 if ap and fill > ap * (1 + CHASE):
                     _refund(pf, o, now, tk)
@@ -701,17 +714,32 @@ def record(sig):
         log.warning("Practice portfolio signal failed: %s", type(e).__name__)
 
 
-def parse_chart(r):
-    """Yahoo chart result (regular session only) -> data dict for the engine."""
+def _ext_kind(t):
+    """'reg' 09:30-16:00, 'ext' 04:00-09:30 / 16:00-20:00 (weekdays, New York), else None (overnight / weekend)."""
+    n = _ny(t)
+    if n.weekday() >= 5 or not 4 <= n.hour < 20:
+        return None
+    return "reg" if (9, 30) <= (n.hour, n.minute) < (16, 0) else "ext"
+
+
+def parse_chart(r, ext=False):
+    """Yahoo chart result -> data dict for the engine. Regular session only, or with ext=True (a chart fetched with
+    includePrePost) also pre-market / after-hours bars of US stocks, listed in "ext_ts"."""
     from zoneinfo import ZoneInfo
     meta = r.get("meta") or {}
     tz = ZoneInfo(meta.get("exchangeTimezoneName") or "America/New_York")
     q = (r.get("indicators") or {}).get("quote", [{}])[0]
     bars = [(t, o, c, datetime.fromtimestamp(t, tz).strftime("%Y-%m-%d"))
             for t, o, c in zip(r.get("timestamp") or [], q.get("open") or [], q.get("close") or []) if o and c]
+    ext_ts = set()
+    if ext:
+        us = (meta.get("currency") or "USD") == "USD"
+        kinds = {b[0]: (_ext_kind(b[0]) if us else "reg") for b in bars}
+        bars = [b for b in bars if kinds[b[0]]]
+        ext_ts = {t for t, k in kinds.items() if k == "ext"}
     vol = {}
     for t, c, v in zip(r.get("timestamp") or [], q.get("close") or [], q.get("volume") or []):
-        if c and v:
+        if c and v and t not in ext_ts:
             day = datetime.fromtimestamp(t, tz).strftime("%Y-%m-%d")
             vol[day] = vol.get(day, 0) + c * v
     days = sorted(vol)[:-1] or sorted(vol)  # full days only (today is partial)
@@ -719,7 +747,7 @@ def parse_chart(r):
     now = time.time()
     open_end = reg.get("end") if reg.get("start", 0) <= now < reg.get("end", 0) else None
     return {"bars": bars, "open_end": open_end, "live": True, "cur": meta.get("currency") or "USD",
-            "dollar_vol": sum(vol[d] for d in days) / len(days) if days else 0}
+            "dollar_vol": sum(vol[d] for d in days) / len(days) if days else 0, "ext_ts": ext_ts}
 
 
 class Tracker:
@@ -729,6 +757,7 @@ class Tracker:
         self.live_trades = live_trades  # own channel: hourly trade updates while the market is open
         self.last = 0.0
         self.cache = {}
+        self.cache_ext = {}
         self.mirror = ibkr.Mirror(send) if ibkr and ibkr.enabled() else None  # 🏦 IBKR paper (server only)
 
     @staticmethod
@@ -756,6 +785,20 @@ class Tracker:
         except Exception:
             d = None
         self.cache[tk] = (time.time(), d)
+        return d
+
+    def data_ext(self, tk):
+        """Like data(), with pre-market / after-hours bars (for the ⏰ EXT portfolios)."""
+        hit = self.cache_ext.get(tk)
+        if hit and time.time() - hit[0] < 240:
+            return hit[1]
+        try:
+            r = self.get_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{tk}?range=5d&interval=5m"
+                              f"&includePrePost=true")
+            d = parse_chart(r["chart"]["result"][0], ext=True)
+        except Exception:
+            d = None
+        self.cache_ext[tk] = (time.time(), d)
         return d
 
     def _trades_now(self, st, now):
@@ -831,7 +874,7 @@ class Tracker:
         busy = any(pf["open"] or pf.get("pending") for pf in st["pf"].values())
         if busy and now - self.last >= CHECK_SECONDS:
             self.last = now
-            step(st, now, self.data)
+            step(st, now, self.data, self.data_ext)
             changed = True
         if self.live_trades:
             changed |= self._trades_now(st, now)
@@ -852,13 +895,13 @@ class Tracker:
             if slot and st.get("hour_slot") != slot:
                 st["hour_slot"] = slot
                 changed = True
-                step(st, now, self.data)
+                step(st, now, self.data, self.data_ext)
                 snapshot(st, now, self.data)
                 self._post(st, now, label)
         day = et.strftime("%Y-%m-%d")
         if et.weekday() < 5 and et.strftime("%H:%M") >= REPORT_NY and st.get("rep") != day:
             st["rep"] = day
-            step(st, now, self.data)
+            step(st, now, self.data, self.data_ext)
             snapshot(st, now, self.data)
             self.send(report(st, now, self.data, f"Practice portfolio · {et.strftime('%a %b %d')}"), True)
             changed = True
