@@ -165,6 +165,20 @@ def big_day_hold(change, day_chg, step, ref_time, now=None):
         return False
     return (now or time.time()) - last < BIG_DAY_GAP
 HEARTBEAT_ROLE = os.environ.get("HEARTBEAT_ROLE", "").strip().lower()
+# 🌙 23/5 trading (from Sun 2026-12-06 21:00 New York): overnight session 20:00-04:00 New York, thin trading.
+# Owner 2026-12-06 ("2. b"): overnight moves alert only when they are OVERNIGHT_X times the stock's normal step;
+# unusual-volume checks skip overnight bars.
+OVERNIGHT_X = float(os.environ.get("OVERNIGHT_X", "2"))
+
+
+def is_overnight(ts):
+    """True if a trade time falls outside weekday 04:00-20:00 New York (the 23/5 overnight session)."""
+    try:
+        from zoneinfo import ZoneInfo
+        n = datetime.fromtimestamp(ts, ZoneInfo("America/New_York"))
+    except Exception:
+        return False
+    return not (n.weekday() < 5 and 4 <= n.hour < 20)
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "60"))
 STATE_FILE = os.environ.get("STATE_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json"))
 MAX_RUNTIME = int(os.environ.get("MAX_RUNTIME_SECONDS", "0"))  # 0 = run forever; set on GitHub Actions
@@ -410,6 +424,10 @@ def fetch_price(ticker):
 
     session = "regular"
     periods = meta.get("currentTradingPeriod") or {}
+    if ts is not None and is_overnight(ts):
+        # 🌙 overnight trade: the day move is measured from the last regular close (Yahoo's regularMarketPrice)
+        last_close = meta.get("regularMarketPrice")
+        return price, (float(last_close) if last_close else prev_close), "overnight"
     if ts is not None:
         pre, reg, post = periods.get("pre", {}), periods.get("regular", {}), periods.get("post", {})
         if pre and pre.get("start", 0) <= ts < pre.get("end", 0):
@@ -829,7 +847,7 @@ def check(ticker, state, errors, volume=None):
     if err and err["notified"]:
         errors.setdefault("_recovered", {})[ticker] = price
     changed = False
-    if volume and session != "stale" and ticker in LAST_CHART:
+    if volume and session not in ("stale", "overnight") and ticker in LAST_CHART:
         try:
             changed |= volume.check(ticker, LAST_CHART[ticker], price, prev_close, state)
         except Exception as e:
@@ -858,6 +876,8 @@ def check(ticker, state, errors, volume=None):
             log.warning("FDA shock check failed: %s", type(e).__name__)
     if session == "regular" and abs(change) < OPEN_BIG_X * step and in_open_hold(ticker):
         return changed  # opening swings: compare again after the hold (the reference price stays)
+    if session == "overnight" and abs(change) < OVERNIGHT_X * step:
+        return changed  # 🌙 thin overnight trading: only big moves (the reference price stays)
     if abs(change) >= step and big_day_hold(change, day_chg0, step, s.get("ref_time")):
         return changed  # big day: wait for a bigger move / the gap (the reference price stays)
     if abs(change) >= step:
@@ -865,7 +885,7 @@ def check(ticker, state, errors, volume=None):
         day = f"\nDay: {fmt_pct(price / prev_close - 1)} vs prev close ${fmt_price(prev_close)}" if prev_close else ""
         msg = (f"{'🟢📈' if up else '🔴📉'} <b>${ticker}</b> {'UP' if up else 'DOWN'} {fmt_pct(change)}\n"
                f"Price: <b>${fmt_price(price)}</b> (was ${fmt_price(ref)} at last alert)"
-               f"{day}\nSession: {session}")
+               f"{day}\nSession: {'🌙 overnight (thin trading)' if session == 'overnight' else session}")
         opt = options.near_expiry(ticker) if options and HEARTBEAT_ROLE != "phone" else ""
         day_chg = price / prev_close - 1 if prev_close else None
         ctx = (context.lines(ticker, change=day_chg, price=price, peer=watchlist.PEERS.get(ticker))
