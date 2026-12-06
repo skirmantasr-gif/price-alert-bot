@@ -87,8 +87,18 @@ FINANCING = re.compile(r"\b(tranche|funding package|financing|loan|credit facili
                        r"convertible|notes due|equity (investment|raise)|streaming agreement|royalty financing)\b", re.I)
 
 
-def contract_info(text):
-    """(is_contract, is_government, largest $ amount or 0) from a headline/snippet."""
+# Commentary/opinion headlines that mention money a company NEEDS or might get are not contract wins
+# (2026-12-06: "Applied Digital Is 'Existentially Tied' to CoreWeave, Warns Ed Zitron. It Needs $10 Billion…"
+# was posted as 🚨🏛️ Contract win $10B).
+NOT_A_WIN = re.compile(r"\b(needs?|warns?|warning|tied to|depends? on|relies on|could|might|should|would|"
+                       r"hopes?|seeks?|eyes?|bids? for|in talks|pursu\w*|risk\w*|why|how|what if)\b|\?", re.I)
+
+
+def contract_info(text, title=None):
+    """(is_contract, is_government, largest $ amount or 0) from a headline/snippet.
+    With title given: the headline itself must name a contract/award and must not be commentary."""
+    if title is not None and (not CONTRACT.search(title) or NOT_A_WIN.search(title)):
+        return False, False, 0
     if not CONTRACT.search(text) or re.search(r"\b(futures?|options?) contracts?\b", text, re.I):
         return False, False, 0
     if FINANCING.search(text) and not GOV.search(text):
@@ -1017,7 +1027,7 @@ class NewsWatcher:
         new.sort(key=lambda x: (x["kind"] == "gov", x.get("date") or now))  # official awards after the news
         for it in new:
             if it["kind"] == "news":
-                is_c, is_gov, amt = contract_info(it["title"] + " " + (it.get("desc") or "")[:300])
+                is_c, is_gov, amt = contract_info(it["title"] + " " + (it.get("desc") or "")[:300], it["title"])
                 if is_c and (is_gov or amt):
                     it["contract"] = amt
 
