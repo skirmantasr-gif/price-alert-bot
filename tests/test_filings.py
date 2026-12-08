@@ -67,3 +67,19 @@ class Message(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlainWords(unittest.TestCase):
+    def test_plain_line_first(self):
+        ls = filings.lines({"summary": "Subsidiary priced $1.49B of 8.5% senior secured notes due 2031.",
+                            "plain": "The company borrowed $1.49B at a high 8.5% interest to build a data center. "
+                                     "It is debt, not new shares.", "dilution": "no", "why": ""})
+        self.assertTrue(ls[0].startswith("💡 <b>In plain words:</b> The company borrowed $1.49B"))
+        self.assertTrue(ls[1].startswith("🤖 Subsidiary priced"))
+
+    def test_old_summaries_without_plain(self):
+        self.assertEqual(len(filings.lines({"summary": "Signed a lease.", "dilution": "no", "why": ""})), 1)
+
+    def test_schema_asks_for_plain(self):
+        self.assertIn("plain", filings.SCHEMA["required"])
+        self.assertIn("stupid simple", filings.SYSTEM)
