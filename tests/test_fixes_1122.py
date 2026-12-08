@@ -48,8 +48,11 @@ class BigDayDamping(unittest.TestCase):
         self.assertTrue(bot.big_day_hold(0.12, -0.7, 0.04, now.isoformat(), now=now.timestamp() + 120))
         # … unless it is a new 25%+ leg
         self.assertFalse(bot.big_day_hold(-0.30, -0.7, 0.04, now.isoformat(), now=now.timestamp() + 120))
-        # 10%+ and 15 min later: alert
-        self.assertFalse(bot.big_day_hold(0.12, -0.7, 0.04, now.isoformat(), now=now.timestamp() + 901))
+        # 10%+ and 15 min later: alert on a big day (-30%) …
+        self.assertFalse(bot.big_day_hold(0.12, -0.3, 0.04, now.isoformat(), now=now.timestamp() + 901))
+        # … but on an extreme day (-70%, added 2026-12-08) it needs 20%+ and 30 min
+        self.assertTrue(bot.big_day_hold(0.12, -0.7, 0.04, now.isoformat(), now=now.timestamp() + 901))
+        self.assertFalse(bot.big_day_hold(0.21, -0.7, 0.04, now.isoformat(), now=now.timestamp() + 1801))
 
 
 def _state(t="CAPR", iso="2026-11-22"):
