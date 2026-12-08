@@ -107,13 +107,18 @@ def insider_no_edge(s):
     return s.get("n") == 2 and (s.get("p0") or 0) >= 5
 
 
+# Owner 2026-12-08 ("2. proceed"): 👍 and its two variants (🌡️, ⏰) no longer buy on news-headline calls: 7 news
+# trades averaged −1.2% while contract wins / SEC filings were positive, and the 29 scored news calls were noise
+# (median slightly negative). News calls are still recorded and scored by learn.py.
+NO_BUY_SRC = {"outlook", "news"}
+
 PORTFOLIOS = {
     "strong": ("💪 Strong calls", lambda s: s["d"] == "up" and s["c"] == "high" and s["src"] != "outlook"),
-    "likely": ("👍 Likely+ calls", lambda s: s["d"] == "up" and s["c"] in ("medium", "high") and s["src"] != "outlook"),
+    "likely": ("👍 Likely+ calls", lambda s: s["d"] == "up" and s["c"] in ("medium", "high") and s["src"] not in NO_BUY_SRC),
     "outlook": ("🧭 Hourly outlook", lambda s: s["d"] == "up" and s["c"] in ("medium", "high") and s["src"] == "outlook"),
-    "calm": ("🌡️ Mood-filtered", lambda s: s["d"] == "up" and s["c"] in ("medium", "high") and s["src"] != "outlook"
+    "calm": ("🌡️ Mood-filtered", lambda s: s["d"] == "up" and s["c"] in ("medium", "high") and s["src"] not in NO_BUY_SRC
              and s.get("mood") != "defensive"),
-    "ext": ("⏰ Extended hours", lambda s: s["d"] == "up" and s["c"] in ("medium", "high") and s["src"] != "outlook"),
+    "ext": ("⏰ Extended hours", lambda s: s["d"] == "up" and s["c"] in ("medium", "high") and s["src"] not in NO_BUY_SRC),
     "insider": ("👥 Insider clusters", lambda s: s["d"] == "up" and s["src"] == "insider" and not insider_no_edge(s)),
 }
 ONLY = {"insider": "insider"}  # source traded by ONE portfolio only (never reaches the other rules)
@@ -335,7 +340,9 @@ def on_signal(st, sig, now=None):
                 _log(pf, now, a="cancel", tk=tk, why="DOWN call before the order filled")
         else:
             size = TOPUP.get(key) or (SIZE_STRONG_EUR if sig["c"] == "high" else SIZE_EUR)
-            wants = rule(sig) and key not in PAUSED and tk not in pf["open"] and tk not in pf["pending"]
+            # owner 2026-12-08 ("3. proceed"): no buys on markets Trading 212 doesn't offer (they don't count anyway)
+            wants = (rule(sig) and t212_ok(tk) and key not in PAUSED and tk not in pf["open"]
+                     and tk not in pf["pending"])
             add = 0.0
             if wants and key in TOPUP and pf["cash"] < size - 1e-9:
                 add = size - max(pf["cash"], 0.0)

@@ -130,9 +130,9 @@ def record_outlook(state, ticker, view, price, by_ai):
 
 
 # ---------------------------------------------------------------- evaluation
-def _closes(get_json, ticker):
+def _sessions(get_json, ticker):
     """Completed daily sessions in the stock's own exchange time:
-    ([(local date 'YYYY-MM-DD', close)], timezone, (close hour, minute))."""
+    ([(local date 'YYYY-MM-DD', close, open or None)], timezone, (open h, m), (close h, m))."""
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1d&range=2mo"
     res = get_json(url)["chart"]["result"][0]
     meta = res.get("meta") or {}
@@ -141,50 +141,99 @@ def _closes(get_json, ticker):
         tz = ZoneInfo(meta.get("exchangeTimezoneName") or "America/New_York")
     except Exception:
         pass
-    end = ((meta.get("currentTradingPeriod") or {}).get("regular") or {}).get("end")
-    close_hm = (16, 0)
-    if end:
-        e = datetime.fromtimestamp(end, tz)
+    reg = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
+    open_hm, close_hm = (9, 30), (16, 0)
+    if reg.get("start"):
+        b = datetime.fromtimestamp(reg["start"], tz)
+        open_hm = (b.hour, b.minute)
+    if reg.get("end"):
+        e = datetime.fromtimestamp(reg["end"], tz)
         close_hm = (e.hour, e.minute)
-    q = ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+    quote = ((res.get("indicators") or {}).get("quote") or [{}])[0]
+    q, qo = quote.get("close") or [], quote.get("open") or []
     today = datetime.fromtimestamp(time.time(), tz)
     out = []
-    for t, c in zip(res.get("timestamp") or [], q):
+    for i, (t, c) in enumerate(zip(res.get("timestamp") or [], q)):
         if c is None:
             continue
         d = datetime.fromtimestamp(t, tz)
         if d.date() == today.date() and (today.hour, today.minute) < (close_hm[0], close_hm[1] + 20):
             continue  # today's session not finished yet
-        out.append((d.strftime("%Y-%m-%d"), float(c)))
-    return out, tz, close_hm
+        o = qo[i] if i < len(qo) else None
+        out.append((d.strftime("%Y-%m-%d"), float(c), float(o) if o else None))
+    return out, tz, open_hm, close_hm
+
+
+def _closes(get_json, ticker):
+    """([(local date 'YYYY-MM-DD', close)], timezone, (close hour, minute)) - used by bot.py and the scoreboard."""
+    rows, tz, _, close_hm = _sessions(get_json, ticker)
+    return [(d, c) for d, c, _ in rows], tz, close_hm
+
+
+# Owner 2026-12-08 ("1. proceed"): 97% of off-hours insider alerts were scored from the previous close, a price nobody
+# could buy at after the alert; the whole "edge" was the overnight gap (+2.35%), from the next open it was ~0. A call
+# made outside the regular session is now scored from the next session's OPEN ("e" = that entry price, "m" = 2).
+# Calls scored the old way are re-scored once, at most RESCORE_TICKERS stocks per review (Yahoo is shared with the
+# price alerts); calls older than the 2-month price window keep their old score.
+METHOD = 2
+RESCORE_TICKERS = 80
 
 
 def _evaluate(state, get_json):
     """Fill in the real moves once the needed closes exist. Returns how many guesses got a result."""
-    todo = [p for p in _st(state).get("p", []) if "r" not in p or (p["src"] != "outlook" and "r3" not in p)]
+    def old_way(p):
+        return p["src"] != "outlook" and "r" in p and p.get("m") != METHOD
+
+    todo = [p for p in _st(state).get("p", []) if "r" not in p or (p["src"] != "outlook" and "r3" not in p) or old_way(p)]
     by_t = {}
     for p in todo:
         by_t.setdefault(p["tk"], []).append(p)
+    # stocks with new calls first; stocks that only need the one-time re-score are capped per review
+    order = sorted(by_t, key=lambda t: all(old_way(p) for p in by_t[t]))
+    redo = [t for t in order if all(old_way(p) for p in by_t[t])][RESCORE_TICKERS:]
     done = 0
-    for tk, ps in by_t.items():
+    for tk in order:
+        if tk in redo:
+            continue
+        ps = by_t[tk]
         try:
-            closes, tz, close_hm = _closes(get_json, tk)
+            rows, tz, open_hm, close_hm = _sessions(get_json, tk)
         except Exception as e:
             log.warning("Learning: price history failed (%s)", type(e).__name__)
             continue
+        days = {d for d, _, _ in rows}
         for p in ps:
             dt = datetime.fromtimestamp(p["t"], tz)
             day = dt.strftime("%Y-%m-%d")
             if p["src"] == "outlook":
-                later = [c for d, c in closes if d > day]          # next trading day's close
-            else:
-                after_close = (dt.hour, dt.minute) >= close_hm
-                later = [c for d, c in closes if d > day or (d == day and not after_close)]  # first close after
-            if later and "r" not in p:
-                p["r"] = round((later[0] / p["p0"] - 1) * 100, 2)
-                done += 1
-            if p["src"] != "outlook" and len(later) >= 3:
-                p["r3"] = round((later[2] / p["p0"] - 1) * 100, 2)
+                later = [c for d, c, _ in rows if d > day]          # next trading day's close
+                if later and "r" not in p:
+                    p["r"] = round((later[0] / p["p0"] - 1) * 100, 2)
+                    done += 1
+                continue
+            if old_way(p) and rows and day < rows[0][0]:
+                p["m"] = METHOD          # older than the price window: keep the old score
+                continue
+            hm = (dt.hour, dt.minute)
+            inside = day in days and open_hm <= hm < close_hm
+            after = [(d, c, o) for d, c, o in rows if d > day or (d == day and hm < close_hm)]   # first close after
+            if not after:
+                continue
+            entry = p["p0"] if inside else after[0][2]
+            if not entry:
+                continue                 # no opening price yet: try again next review
+            fresh = "r" not in p
+            if fresh or old_way(p):
+                p["r"] = round((after[0][1] / entry - 1) * 100, 2)
+                p["m"] = METHOD
+                if not inside:
+                    p["e"] = round(entry, 4)
+                p.pop("r3", None)
+                done += fresh
+            if len(after) >= 3:
+                p["r3"] = round((after[2][1] / entry - 1) * 100, 2)
+    if redo:
+        log.info("Learning: %d stocks wait for the re-score from the next open (next review)", len(redo))
     return done
 
 
