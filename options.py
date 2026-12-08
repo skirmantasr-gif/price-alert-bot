@@ -25,7 +25,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 log = logging.getLogger("bot")
 ON = os.environ.get("OPTIONS", "true").lower() == "true"
@@ -81,16 +81,92 @@ def prev_trading_day(d):
 
 
 def load(sym, min_day=None):
-    """Fetch + parse; raises Stale when the file's timestamp is from before `min_day` (no timestamp = accepted)."""
-    chain = json.loads(_get(URL.format(urllib.parse.quote(sym))))
-    ts = data_time(chain)
-    if min_day and ts and ts.date() < min_day:
-        _fresh("bad", sym, ts.strftime("%b %d %H:%M"))
-        raise Stale(ts.isoformat())
+    """Fetch + parse; raises Stale when the file's timestamp is from before `min_day` (no timestamp = accepted).
+    CBOE old or failing -> Nasdaq's free option chain (owner 2026-12-08 "4 - do": CBOE's small-cap files have been
+    frozen at Nov 23 for 15 days); only if that is missing or old too does the old error go up."""
+    try:
+        chain = json.loads(_get(URL.format(urllib.parse.quote(sym))))
+        ts = data_time(chain)
+        if min_day and ts and ts.date() < min_day:
+            raise Stale(ts.isoformat())
+    except Exception as e:
+        got = _nasdaq_or_none(sym, min_day)
+        if got:
+            if min_day:
+                _fresh("ok", sym)
+            return got
+        if isinstance(e, Stale):
+            _fresh("bad", sym, datetime.fromisoformat(str(e)).strftime("%b %d %H:%M"))
+        raise
     if min_day and ts:
         _fresh("ok", sym)
     LAST_TS[sym] = ts.strftime("%Y-%m-%d %H:%M") if ts else None
     return parse(chain)
+
+
+NASDAQ_ON = os.environ.get("NASDAQ_OPTIONS", "true").lower() != "false"
+NASDAQ_URL = ("https://api.nasdaq.com/api/quote/{}/option-chain?assetclass=stocks&limit=5000&fromdate=all"
+              "&todate=undefined&excode=oprac&callput=callput&money=all&type=all")
+NASDAQ_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+_NQ_SYM = re.compile(r"--(\d{6})([cp])(\d{8})$", re.I)
+_NQ_ASOF = re.compile(r"AS OF ([A-Z]{3}) (\d{1,2}), (\d{4})", re.I)
+
+
+def _nq_num(x):
+    try:
+        return float(str(x).replace("$", "").replace(",", "").strip())
+    except (TypeError, ValueError):
+        return 0.0          # Nasdaq writes "--" for none
+
+
+def parse_nasdaq(js):
+    """Nasdaq option-chain json -> (price, None, rows like parse(), data date or None). Checked 2026-12-08 vs CBOE
+    AAPL: same contracts (3618), open interest and bids equal, volumes within ~3% (Nasdaq a minute newer)."""
+    d = js.get("data") or {}
+    last = str(d.get("lastTrade") or "")
+    m = re.search(r"\$([\d,.]+)", last)
+    price = _nq_num(m.group(1)) if m else 0.0
+    a = _NQ_ASOF.search(last)
+    day = None
+    if a:
+        try:
+            day = datetime.strptime(f"{a.group(1).title()} {a.group(2)} {a.group(3)}", "%b %d %Y").date()
+        except ValueError:
+            day = None
+    rows = []
+    for r in (d.get("table") or {}).get("rows") or []:
+        mm = _NQ_SYM.search(str(r.get("drillDownURL") or ""))
+        if not mm or not r.get("strike"):
+            continue
+        exp = datetime.strptime(mm.group(1), "%y%m%d").date()
+        k = int(mm.group(3)) / 1000
+        for cp, pre in (("C", "c_"), ("P", "p_")):
+            rows.append((exp, cp, k, _nq_num(r.get(pre + "Openinterest")), _nq_num(r.get(pre + "Volume")),
+                         _nq_num(r.get(pre + "Bid")), _nq_num(r.get(pre + "Ask"))))
+    return price, None, rows, day
+
+
+def _nasdaq_or_none(sym, min_day=None):
+    """(price, None, rows) from Nasdaq when it has a current chain, else None (never raises)."""
+    if not NASDAQ_ON:
+        return None
+    try:
+        req = urllib.request.Request(NASDAQ_URL.format(urllib.parse.quote(sym)),
+                                     headers={"User-Agent": NASDAQ_UA, "Accept": "application/json, text/plain, */*"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = r.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            return None
+        price, iv30, rows, day = parse_nasdaq(json.loads(data))
+    except Exception as e:
+        log.info("Nasdaq options unavailable (%s)", type(e).__name__)
+        return None
+    if not rows or price <= 0 or (min_day and (day is None or day < min_day)):
+        return None
+    # Nasdaq's chain is live (delayed minutes): its time = now, in UTC like CBOE's 'timestamp' really is
+    # (2026-12-08: CBOE ORCL said 15:28 at 10:30 New York)
+    LAST_TS[sym] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    return price, iv30, rows
 
 
 def _fresh(kind, sym, detail=""):
