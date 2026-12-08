@@ -28,6 +28,7 @@ SEC_CONTACT = os.environ.get("SEC_CONTACT", "").strip()
 SCAN_SECONDS = int(os.environ.get("INSIDER_SCAN_SECONDS", "600"))
 CLUSTER_DAYS = 14
 CLUSTER_MIN_USD = float(os.environ.get("INSIDER_CLUSTER_MIN_USD", "100000"))
+MIN_BUYER_USD = float(os.environ.get("INSIDER_MIN_BUYER_USD", "10000"))
 LOUD_USD = 1_000_000
 POST_MAX = 3
 # owner check 2026-11-25: CTSO / PRE / TROX were posted twice 10 min apart (one more filing in the next scan).
@@ -195,6 +196,33 @@ def market_cap(tk, price=None, cik=None):
     return cap
 
 
+FUND_FORMS = ("N-CSR", "N-2", "N-CEN", "N-14", "N-30", "N-PX", "N-23C", "497")
+
+
+def is_fund(sub):
+    """Owner 2026-12-08 ("2. ok"): insider buying in an investment fund / BDC (GAM, BPRE, OTF) says little about a
+    business. SEC submissions: funds have no industry code (sic '' or '0000') and file fund forms."""
+    if (sub.get("sic") or "").strip() not in ("", "0000"):
+        return False
+    forms = (sub.get("filings", {}).get("recent", {}).get("form") or [])[:300]
+    return any(f.startswith(FUND_FORMS) for f in forms)
+
+
+def fund_cik(st, cik):
+    """True / False from SEC (cached for good in st['fund']), None if unknown (lookup failed)."""
+    if not cik:
+        return None
+    cache = st.setdefault("fund", {})
+    k = str(int(cik))
+    if k not in cache:
+        try:
+            import json
+            cache[k] = is_fund(json.loads(_get(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json")))
+        except Exception:
+            return None
+    return cache[k]
+
+
 # ---------------------------------------------------------------- cluster logic (pure)
 def add_buys(book, f, acc, today):
     """Record a parsed filing's buys in book {ticker: [[date, owner, role, usd, plan, acc, shares]]}. True if added."""
@@ -247,6 +275,9 @@ def cluster(rows, today, days=CLUSTER_DAYS, sells=None):
         if r[0] >= since:
             bought[r[1]] = bought.get(r[1], 0) + r[3]
     net_sellers = {o for o, b in bought.items() if sold.get(o, 0) >= b}
+    # Owner 2026-12-08 ("1, ok"): a $2k buy made GAM a "2 insiders" cluster — buyers under MIN_BUYER_USD in the
+    # window are not counted as insiders (their rows are dropped too).
+    net_sellers |= {o for o, b in bought.items() if b < MIN_BUYER_USD}
     win, same = [], {}
     for r in sorted(r for r in rows if r[0] >= since and r[1] not in net_sellers):
         k = (r[0], r[3], r[6] if len(r) > 6 else None)   # a fund + its partner file the SAME purchase jointly
@@ -666,6 +697,9 @@ class InsiderWatch:
                              accs=f["accs"] + [r[5] for r in book[tk]], keys=f["keys"] + [_buy_key(r) for r in book[tk]])
                 continue
             n, total, rows = c
+            if not first and fund_cik(st, st.get("ciks", {}).get(tk)):
+                log.info("Insider scan: %s is a fund / BDC — cluster not posted", tk)
+                continue
             was = p[1] if p and p[0] >= rows[0][0] else None
             posted[tk] = [rows[0][0], n, (p[2] + 1) if p and p[0] >= rows[0][0] else 1]
             if first:
