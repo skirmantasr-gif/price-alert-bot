@@ -1,6 +1,7 @@
 """2026-11-23 check: cancelled insider orders give their top-up back; IB Gateway down -> orders held, one warning,
 retried on reconnect (the gateway sat at its login screen 05:30-17:57 LT and 7 mirror buys were lost)."""
 import unittest
+from unittest import mock
 
 import ibkr
 import paper
@@ -130,7 +131,8 @@ class LongStatementNotCut(unittest.TestCase):
         for i in range(30):
             pf["open"][f"T{i:02d}"] = {"p0": 10.0, "eur": 9.98, "cost": 10.0, "t": 0}
         st["ib"] = {"line": "🏦 IBKR paper mirror (insider): net value $1,000,000"}
-        pt._post(st, 3600, "test")
+        with mock.patch.object(paper, "COMPACT_OVER", 1000):     # full list (Mondays) — must still arrive whole
+            pt._post(st, 3600, "test")
         self.assertGreater(len(sent[0]), 4000)
         self.assertIn("No trades since the last statement", sent[0])     # the very end is there
         self.assertIn("IBKR paper mirror", sent[0])
