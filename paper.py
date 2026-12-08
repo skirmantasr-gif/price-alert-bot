@@ -698,13 +698,28 @@ def report(st, now, data, title):
     return "\n".join(lines)
 
 
-def account(st, key, now, data):
-    """Broker-style view of one portfolio: total value, cash, money in stocks, each holding."""
+# Owner 2026-12-08: the hourly statement listed all 55 👥 holdings (2 lines each) — "causes a long read". Above
+# COMPACT_OVER holdings it shows a summary + 3 best / 3 worst; the full list only in Monday's first statement.
+COMPACT_OVER = 8
+
+
+def _compact(items):
+    """items: [(tk, return, line)] → summary lines."""
+    up = sum(1 for _, r, _ in items if r > 0)
+    srt = sorted(items, key=lambda x: x[1])
+    f = lambda xs: ", ".join(f"${html.escape(t)} {_pct(r)}" for t, r, _ in xs)
+    out = [f"   📋 {len(items)} holdings: {up} up · {len(items) - up} down or flat (full list: Mondays)",
+           f"   🟢 best: {f(srt[::-1][:3])}", f"   🔴 worst: {f(srt[:3])}"]
+    return out + [ln for _, _, ln in items if "selling at the next price" in ln]
+
+
+def account(st, key, now, data, full=False):
+    """Broker-style view of one portfolio: total value, cash, money in stocks, each holding (compact when many)."""
     name = PORTFOLIOS[key][0] + (f" (paused since {PAUSED[key]}: no new trades)" if key in PAUSED else "")
     pf = st["pf"][key]
     cash = pf["cash"]
     reserved = sum(o.get("eur", SIZE_EUR) for o in pf.get("pending", {}).values())
-    rows, stock_val = [], 0.0
+    rows, stock_val, items = [], 0.0, []
     for tk, pos in sorted(pf["open"].items(), key=lambda x: x[1]["t"]):
         p = _last(data, tk, now) or pos["p0"]
         mv = pos["eur"] * p / pos["p0"]
@@ -728,6 +743,9 @@ def account(st, key, now, data):
         rows.append(f"   • <b>${html.escape(tk)}</b> €{mv:.2f} ({pl:+.2f}, {_pct(p / pos['p0'] - 1)}) · "
                     f"bought {pos['p0']:,.4g} ({_local(pos['t'])}) → now {p:,.4g} · high {hi:,.4g}\n"
                     f"     {plan}")
+        items.append((tk, p / pos["p0"] - 1, rows[-1]))
+    if not full and len(items) > COMPACT_OVER:
+        rows = _compact(items)
     for tk in sorted(pf.get("pending", {})):
         rows.append(f"   • ⏳ <b>${html.escape(tk)}</b> €{pf['pending'][tk].get('eur', SIZE_EUR):.0f} buy order waiting for the market price")
     total = cash + reserved + stock_val
@@ -884,8 +902,12 @@ class Tracker:
         """Hourly account statement (every market hour), silent; trades were already posted when they happened."""
         new = trade_lines(st, st.get("posted", st["since"]), short=False)
         parts = [f"🧪 <b>Practice account · {label}</b>"]
+        wk = _ny(now).strftime("%G-%V")
+        full = _ny(now).weekday() == 0 and st.get("full_wk") != wk      # Monday's first statement: every holding
+        if full:
+            st["full_wk"] = wk
         for keys in self._groups(st):
-            txt = account(st, keys[0], now, self.data)
+            txt = account(st, keys[0], now, self.data, full=full)
             if len(keys) > 1:
                 same = " = ".join(PORTFOLIOS[k][0] for k in keys)
                 txt = txt.replace(PORTFOLIOS[keys[0]][0] + ":", same + " <i>(same trades so far)</i>:", 1)
