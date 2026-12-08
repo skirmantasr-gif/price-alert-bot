@@ -119,20 +119,21 @@ def parse_form4(xml):
         if yes("isTenPercentOwner"):
             roles.append("10% owner")
     notes = " ".join((f.text or "") for f in root.iter("footnote"))
-    buys = []
+    buys, sells = [], []
     for t in root.findall("nonDerivativeTable/nonDerivativeTransaction"):
-        if (t.findtext("transactionCoding/transactionCode") or "").strip() != "P":
+        code = (t.findtext("transactionCoding/transactionCode") or "").strip()
+        if code not in ("P", "S"):
             continue
         sh = _num(t.findtext("transactionAmounts/transactionShares/value"))
         pr = _num(t.findtext("transactionAmounts/transactionPricePerShare/value"))
         if sh > 0 and pr > 0:
-            buys.append(((t.findtext("transactionDate/value") or "")[:10], sh, pr))
+            (buys if code == "P" else sells).append(((t.findtext("transactionDate/value") or "")[:10], sh, pr))
     names = [" ".join((o.findtext("reportingOwnerId/rptOwnerName") or "").split()) for o in root.findall("reportingOwner")]
     return {"ticker": tk, "company": (root.findtext("issuer/issuerName") or "").strip(),
             "owner": " & ".join(n for n in names if n) or "insider",
             "role": ", ".join(dict.fromkeys(roles)) or "insider", "officer_or_director": od,
             "plan": (root.findtext("aff10b5One") or "").strip().lower() in ("1", "true") or "10b5-1" in notes,
-            "buys": buys}
+            "buys": buys, "sells": sells}
 
 
 def recent_form4(cik, days=CLUSTER_DAYS):
@@ -211,11 +212,43 @@ def add_buys(book, f, acc, today):
     return True
 
 
-def cluster(rows, today, days=CLUSTER_DAYS):
-    """Buys within the window -> (distinct owners, total usd, rows) or None if not a cluster."""
+# Owner 2026-12-08 ("do it"): AUGO was posted as "2 insiders bought $3.6M" while the bigger buyer had SOLD ~$18.6M
+# in the same two weeks (open-market sales, code S). Sales by the same insider in the window are now netted: a net
+# seller is not counted as a buyer; a buyer who also sold gets a ⚠️ line.
+def add_sells(sbook, f, acc, today):
+    """Record a parsed filing's open-market sales in sbook {ticker: [[date, owner, usd, acc]]}. True if added."""
+    if not f["ticker"] or not f.get("sells"):
+        return False
+    usd = sum(sh * pr for _, sh, pr in f["sells"] if pr >= 1.0)
+    rows = sbook.setdefault(f["ticker"], [])
+    if usd <= 0 or any(r[3] == acc for r in rows):
+        return False
+    rows.append([max(d for d, _, _ in f["sells"]) or today, f["owner"][:60], round(usd), acc])
+    return True
+
+
+def sold_by(sells, today, days=CLUSTER_DAYS):
+    """{owner: usd sold in the window}."""
     since = (datetime.strptime(today, "%Y-%m-%d") - timedelta(days=days)).strftime("%Y-%m-%d")
+    out = {}
+    for d, owner, usd, *_ in sells or []:
+        if d >= since:
+            out[owner] = out.get(owner, 0) + usd
+    return out
+
+
+def cluster(rows, today, days=CLUSTER_DAYS, sells=None):
+    """Buys within the window -> (distinct owners, total usd, rows) or None if not a cluster.
+    Insiders who sold at least as much as they bought in the window (sells = add_sells rows) don't count."""
+    since = (datetime.strptime(today, "%Y-%m-%d") - timedelta(days=days)).strftime("%Y-%m-%d")
+    sold = sold_by(sells, today, days)
+    bought = {}
+    for r in rows:
+        if r[0] >= since:
+            bought[r[1]] = bought.get(r[1], 0) + r[3]
+    net_sellers = {o for o, b in bought.items() if sold.get(o, 0) >= b}
     win, same = [], {}
-    for r in sorted(r for r in rows if r[0] >= since):
+    for r in sorted(r for r in rows if r[0] >= since and r[1] not in net_sellers):
         k = (r[0], r[3], r[6] if len(r) > 6 else None)   # a fund + its partner file the SAME purchase jointly
         if k in same:
             same[k][1] = (same[k][1] + " / " + r[1])[:90]
@@ -367,7 +400,7 @@ def size_lines(total, cap, dv, stats=True):
 AVG_SANE = (0.4, 2.5)   # price now / insiders' average outside this = not the same kind of share
 
 
-def message(tk, company, n, total, rows, cap=None, now_px=None, avg_px=None, dv=None):
+def message(tk, company, n, total, rows, cap=None, now_px=None, avg_px=None, dv=None, sold=None):
     loud = n >= 3 or total >= LOUD_USD or any(TOP_ROLE.search(r[2]) for r in rows)
     first, last = rows[0][0], rows[-1][0]
     span = (datetime.strptime(last, "%Y-%m-%d") - datetime.strptime(first, "%Y-%m-%d")).days + 1
@@ -376,6 +409,11 @@ def message(tk, company, n, total, rows, cap=None, now_px=None, avg_px=None, dv=
     for d, owner, role, usd, plan, *_ in rows[-8:]:
         lines.append(f"• {datetime.strptime(d, '%Y-%m-%d').strftime('%b %d')} · {html.escape(owner.title())} "
                      f"({html.escape(role)}) · {_usd(usd)}" + (" · pre-planned (10b5-1)" if plan else ""))
+    buyers = {r[1] for r in rows}
+    also = [(o, v) for o, v in (sold or {}).items() if o in buyers and v > 0]
+    if also:
+        lines.append("⚠️ Also SOLD in the same 2 weeks: " + " · ".join(
+            f"{html.escape(o.title())} {_usd(v)}" for o, v in sorted(also, key=lambda x: -x[1])))
     facts = []
     if cap:
         facts.append(f"value {_usd(cap) if cap < 1e9 else f'${cap / 1e9:.1f}B'}")
@@ -506,7 +544,9 @@ class InsiderWatch:
             except Exception:
                 out.append((acc, None, cik))
             time.sleep(SEC_PAUSE)
-        have = {a for a, _, _ in out} | set(seen)
+        # filings seen in earlier scans are read again here: their SALES matter for the net check (AUGO 2026-12-08:
+        # the director's sales were filed days before his buy, so the feed had already passed them)
+        have = {a for a, _, _ in out}
         looked = []
         for cik in dict.fromkeys(c for _, f, c in out if f and f["buys"] and f["officer_or_director"]):
             if cik in hist_done or len(looked) >= HIST_COMPANIES:
@@ -566,8 +606,14 @@ class InsiderWatch:
             del hist[k]
         res = res["filings"]
         touched, buys = set(), 0
+        sbook = st.setdefault("sells", {})
+        seen_set = set(seen)
         for acc, f, *_ in res:
-            seen.append(acc)
+            if acc not in seen_set:
+                seen.append(acc)
+                seen_set.add(acc)
+            if f and real_ticker(f["ticker"]):
+                add_sells(sbook, f, acc, today)
             if f and real_ticker(f["ticker"]) and add_buys(book, f, acc, today):
                 buys += 1
                 touched.add(f["ticker"])
@@ -575,6 +621,11 @@ class InsiderWatch:
                 if _:
                     st.setdefault("ciks", {})[f["ticker"]] = _[0]
         del seen[:-3000]
+        cut = (datetime.strptime(today, "%Y-%m-%d") - timedelta(days=CLUSTER_DAYS)).strftime("%Y-%m-%d")
+        for tk in list(sbook):          # keep sales only for stocks with insider buys, inside the window
+            sbook[tk] = [r for r in sbook[tk] if r[0] >= cut]
+            if tk not in book or not sbook[tk]:
+                del sbook[tk]
         sent = 0
         now = time.time() if now is None else now
         pend = st.setdefault("pend", {})              # ticker -> time of its latest new buy (cluster waiting)
@@ -587,7 +638,7 @@ class InsiderWatch:
             if now - pend[tk] < HOLD_SECONDS and not first:
                 continue          # more filings for this cluster may come in the next scan
             del pend[tk]
-            c = cluster(book[tk], today)
+            c = cluster(book[tk], today, sells=sbook.get(tk))
             p = posted.get(tk)
             # no cluster any more, or already posted with as many buyers (or often enough): 💰 follow-up at most
             if not c or (p and p[0] >= c[2][0][0] and (c[0] <= p[1] or p[2] >= POST_MAX)):
@@ -622,7 +673,7 @@ class InsiderWatch:
             except Exception:
                 px = None
             text, loud = message(tk, names.get(tk, tk), n, total, rows, market_cap(tk, px, st.get("ciks", {}).get(tk)), px, avg,
-                                 dollar_volume(tk))
+                                 dollar_volume(tk), sold_by(sbook.get(tk), today))
             if was:
                 text = text.replace("INSIDER CLUSTER BUY", f"INSIDER CLUSTER BUY (update: {n - was} more since the "
                                                            f"last post)", 1)
