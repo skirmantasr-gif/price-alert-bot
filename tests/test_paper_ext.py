@@ -8,7 +8,7 @@ TUE = (2026, 11, 3)
 
 
 def sig(tk="AAA", c="medium", p0=10.0):
-    return {"tk": tk, "src": "news", "d": "up", "c": c, "p0": p0}
+    return {"tk": tk, "src": "sec", "d": "up", "c": c, "p0": p0}
 
 
 def chart(bars, cur="USD"):

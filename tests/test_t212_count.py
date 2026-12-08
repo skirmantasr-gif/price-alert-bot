@@ -43,3 +43,33 @@ class T212(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BuyRules1208(unittest.TestCase):
+    def fresh(self):
+        return paper.new_state(0)
+
+    def pending(self, st):
+        return {k for k, pf in st["pf"].items() if pf.get("pending")}
+
+    def test_news_calls_not_bought_by_likely_family(self):
+        st = self.fresh()
+        paper.on_signal(st, {"tk": "ZNTX", "src": "news", "d": "up", "c": "high", "p0": 10.0}, now=100)
+        got = self.pending(st)
+        self.assertNotIn("likely", got)
+        self.assertNotIn("calm", got)
+        self.assertNotIn("ext", got)
+        self.assertIn("strong", got)                      # 💪 rule unchanged
+
+    def test_sec_calls_still_bought(self):
+        st = self.fresh()
+        paper.on_signal(st, {"tk": "ZNTX", "src": "sec", "d": "up", "c": "medium", "p0": 10.0}, now=100)
+        self.assertTrue({"likely", "calm", "ext"} <= self.pending(st))
+
+    def test_no_buys_outside_t212_markets(self):
+        st = self.fresh()
+        paper.on_signal(st, {"tk": "0861.HK", "src": "contract", "d": "up", "c": "high", "p0": 10.0}, now=100)
+        paper.on_signal(st, {"tk": "DOW.AX", "src": "contract", "d": "up", "c": "high", "p0": 10.0}, now=100)
+        self.assertEqual(self.pending(st), set())
+        paper.on_signal(st, {"tk": "SNG.DE", "src": "contract", "d": "up", "c": "high", "p0": 10.0}, now=100)
+        self.assertIn("strong", self.pending(st))

@@ -94,7 +94,7 @@ class Fetch(unittest.TestCase):
         self.assertIsNone(mood.get({}, broken, 5))
 
 
-def sig(tk="AAA", c="medium", src="news", p0=10.0, m=None):
+def sig(tk="AAA", c="medium", src="sec", p0=10.0, m=None):
     s = {"tk": tk, "src": src, "d": "up", "c": c, "p0": p0}
     if m:
         s["mood"] = m

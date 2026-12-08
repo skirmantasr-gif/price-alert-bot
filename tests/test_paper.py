@@ -8,7 +8,7 @@ from tests.helpers import data_of, flat, ny, session
 TUE, WED, THU, FRI = (2026, 11, 3), (2026, 11, 4), (2026, 11, 5), (2026, 11, 6)
 
 
-def sig(tk="AAA", d="up", c="high", src="news", p0=10.0):
+def sig(tk="AAA", d="up", c="high", src="sec", p0=10.0):
     return {"tk": tk, "src": src, "d": d, "c": c, "p0": p0}
 
 
