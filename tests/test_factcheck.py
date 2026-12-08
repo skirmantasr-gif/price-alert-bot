@@ -1,0 +1,145 @@
+"""🔍 Fact-check (2026-12-08): A rule checks, B AI review of loud alerts, C track-record lines. No network."""
+import json
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+import factcheck
+import insiders
+import learn
+
+F144 = """<edgarSubmission><formData><issuerInfo><nameOfPersonForWhoseAccountTheSecuritiesAreToBeSold>Zeta Fund SPC
+</nameOfPersonForWhoseAccountTheSecuritiesAreToBeSold><relationshipToIssuer>May be deemed affiliate</relationshipToIssuer>
+</issuerInfo><securitiesInformation><aggregateMarketValue>1200000.00</aggregateMarketValue></securitiesInformation>
+<securitiesInformation><aggregateMarketValue>300000</aggregateMarketValue></securitiesInformation></formData></edgarSubmission>"""
+
+
+class RuleChecks(unittest.TestCase):
+    def setUp(self):
+        factcheck._cache.clear()
+
+    def test_parse_144(self):
+        self.assertEqual(factcheck.parse_144(F144), ("Zeta Fund SPC", "May be deemed affiliate", 1500000.0))
+
+    def test_planned_sales_line(self):
+        fs = [("144", "2026-12-05", "0001-26-1", "xsl/primary_doc.xml"), ("4", "2026-12-05", "0001-26-2", "f.xml"),
+              ("144", "2026-12-04", "0001-26-3", "primary_doc.xml")]
+        with mock.patch.object(factcheck, "ON", True), \
+                mock.patch.object(factcheck, "_sec", lambda url, timeout=15: F144.encode()):
+            ps = factcheck.planned_sales(7, fs)
+        self.assertEqual((ps["usd"], ps["n"]), (3_000_000.0, 2))
+        line = factcheck.planned_sales_line(ps)
+        self.assertIn("Planned SALES filed in the last 2 weeks (Form 144): $3.0M — Zeta Fund Spc $3.0M", line)
+
+    def test_fund_family_grouped(self):
+        ps = {"usd": 5e6, "n": 3, "read": 3, "sellers": {"Kapa Fund A": 3e6, "Kapa Fund B": 1e6, "Roe Rick": 1e6}}
+        self.assertIn("Kapa (2 accounts) $4.0M, Roe Rick $1.0M", factcheck.planned_sales_line(ps))
+
+    def test_planned_sales_off_or_failing_is_silent(self):
+        self.assertIsNone(factcheck.planned_sales(7, []))              # ON is False in tests (no SEC contact)
+        with mock.patch.object(factcheck, "ON", True), mock.patch.object(factcheck, "recent_filings",
+                                                                          side_effect=OSError):
+            self.assertIsNone(factcheck.planned_sales(7))
+        self.assertEqual(factcheck.planned_sales_line(None), "")
+
+    def test_against_move(self):
+        with mock.patch.object(factcheck, "ON", True), \
+                mock.patch.object(factcheck, "prices", lambda tk: {"day_pct": -12.0, "now": 1, "closes": []}):
+            self.assertIn("called UP, but the stock is already -12% today", factcheck.against_move("ZNTX", "up"))
+            self.assertEqual(factcheck.against_move("ZNTX", "down"), "")
+            self.assertEqual(factcheck.against_move("ZNTX", "neutral"), "")
+        with mock.patch.object(factcheck, "ON", True), \
+                mock.patch.object(factcheck, "prices", lambda tk: {"day_pct": -3.0, "now": 1, "closes": []}):
+            self.assertEqual(factcheck.against_move("ZNTX", "up"), "")
+
+    def test_others_sold_line_in_insider_post(self):
+        rows = [["2026-12-05", "Smith John", "CEO", 400000, False, "a1", 1000],
+                ["2026-12-06", "Doe Jane", "Director", 300000, False, "a2", 900]]
+        text, _ = insiders.message("ZNTX", "Zentrox", 2, 700000, rows,
+                                   sold={"Roe Rick": 2_500_000, "Small Sam": 20_000})
+        self.assertIn("🔍 Other insiders SOLD $2.5M in the same 2 weeks: Roe Rick $2.5M", text)
+        self.assertNotIn("Small Sam", text)
+
+
+class AIReview(unittest.TestCase):
+    def setUp(self):
+        factcheck._ai_day.update(d="", n=0, seen=set())
+
+    def test_only_loud_ticker_alerts_once_a_day(self):
+        with mock.patch.object(factcheck, "ON", True):
+            self.assertTrue(factcheck.wants_review("👥🚨 <b>$ZNTX</b> INSIDER CLUSTER BUY\nx", "ZNTX"))
+            self.assertFalse(factcheck.wants_review("👥🚨 <b>$ZNTX</b> INSIDER CLUSTER BUY\ny", "ZNTX"))  # same
+            self.assertFalse(factcheck.wants_review("📰 <b>$ZNTX</b> quiet news", "ZNTX"))
+            self.assertFalse(factcheck.wants_review("🚨 server down", None))
+            with mock.patch.object(factcheck, "AI_MAX_DAY", 1):
+                self.assertFalse(factcheck.wants_review("🚨 <b>$AAA</b> big", "AAA"))   # cap reached
+        self.assertFalse(factcheck.wants_review("🚨 <b>$BBB</b> big", "BBB"))           # off without SEC contact
+
+    def test_review_line(self):
+        self.assertIn("⚠️ Director sold $18.6M", factcheck.review_line({"verdict": "warn",
+                                                                       "warning": "Director sold $18.6M"}))
+        self.assertIn("✅", factcheck.review_line({"verdict": "ok", "warning": ""}))
+        self.assertIn("✅", factcheck.review_line({"verdict": "warn", "warning": "  "}))   # no named fact = no warning
+        self.assertEqual(factcheck.review_line(None), "")
+        self.assertIn("&lt;b&gt;", factcheck.review_line({"verdict": "warn", "warning": "<b>x"}))
+
+    def test_review_sends_facts_to_judge_model(self):
+        seen = {}
+
+        def fake_call(client, kind, kwargs):
+            seen.update(kind=kind, content=kwargs["messages"][0]["content"])
+            return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(
+                type="text", text=json.dumps({"verdict": "warn", "warning": "Director sold $18.6M the same week"}))])
+        import impact
+        with mock.patch.object(impact, "ai_enabled", lambda: True), mock.patch.object(impact, "call", fake_call), \
+                mock.patch.object(factcheck, "_client", lambda: None), \
+                mock.patch.object(factcheck, "facts", lambda tk: {"ticker": tk, "insider": {"X": {"sold_usd": 1}}}):
+            line = factcheck.review("👥🚨 <b>$ZNTX</b> INSIDER CLUSTER BUY", "ZNTX")
+        self.assertEqual(seen["kind"], "judge")
+        self.assertIn("INSIDER CLUSTER BUY", seen["content"])
+        self.assertIn('"sold_usd": 1', seen["content"])
+        self.assertIn("⚠️ Director sold $18.6M", line)
+
+    def test_review_failure_is_silent(self):
+        with mock.patch.object(factcheck, "facts", side_effect=OSError):
+            self.assertEqual(factcheck.review("🚨 <b>$ZNTX</b> x", "ZNTX"), "")
+
+    def test_bot_replies_to_the_alert(self):
+        import bot
+        sent = []
+
+        def fake_call(method, params, chat=None):
+            sent.append(params)
+            bot._tl.msg_id = 555
+            return True
+        with mock.patch.object(bot, "telegram_call", fake_call), \
+                mock.patch.object(factcheck, "wants_review", lambda text, tk: tk == "ZNTX"), \
+                mock.patch.object(factcheck, "review_later", lambda text, tk, reply: reply("🔍 Fact-check (AI): ✅ x")):
+            bot.send_telegram("👥🚨 <b>$ZNTX</b> INSIDER CLUSTER BUY\nline")
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[1]["reply_to_message_id"], 555)
+        self.assertEqual(sent[1]["disable_notification"], "true")
+
+
+class TrackLines(unittest.TestCase):
+    def calls(self, n, src, r, d="up", m=2, r3=None):
+        return [{"t": i, "tk": "AAA", "src": src, "by": "rules", "d": d, "c": "high", "p0": 10, "r": r, "m": m,
+                 **({"r3": r3} if r3 is not None else {})} for i in range(n)]
+
+    def test_source_line_uses_fair_scores_and_3rd_close(self):
+        st = {"p": self.calls(20, "insider", 1.0, r3=-2.0) + self.calls(20, "insider", 1.0, r3=3.0)
+              + self.calls(50, "insider", 9.0, m=None)}                       # old-way scores ignored
+        x = learn.source_line("insider", st)
+        self.assertIn("The bot's last 40 insider-cluster posts: went the called way in 50% by the 3rd close", x)
+        self.assertIn("average +0.5%", x)
+
+    def test_source_line_hidden_when_few(self):
+        self.assertEqual(learn.source_line("insider", {"p": self.calls(29, "insider", 1.0)}), "")
+
+    def test_track_line_ignores_unfair_scores(self):
+        st = {"p": [dict(p, by="ai", c="medium") for p in self.calls(40, "news", 2.0, m=None)]}
+        self.assertEqual(learn.track_line("news", ("up", "medium", "x", "ai"), st), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

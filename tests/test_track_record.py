@@ -6,7 +6,7 @@ import learn
 
 
 def calls(n, src="news", by="ai", c="medium", r=2.0, d="up"):
-    return [{"t": i, "tk": "AAA", "src": src, "by": by, "d": d, "c": c, "p0": 10, "r": r} for i in range(n)]
+    return [{"t": i, "tk": "AAA", "src": src, "by": by, "d": d, "c": c, "p0": 10, "r": r, "m": 2} for i in range(n)]
 
 
 class Track(unittest.TestCase):
