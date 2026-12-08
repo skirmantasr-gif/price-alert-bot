@@ -29,10 +29,10 @@ SYSTEM = (
     "You read one SEC filing of a listed company for a retail investor. Answer in plain English. "
     "summary: at most two short sentences: what happened, with the key numbers (amounts, prices, share counts, "
     "dates, counterparty). No advice, no opinion. "
-    "plain: one or two very simple sentences (at most 35 words) for someone with NO finance background: what "
-    "this means for the company and its shareholders. No jargon: instead of 'senior secured notes at 95.607' say "
-    "'borrowed $1.49B at a high 8.5% interest'; say whether it means new shares (your slice gets smaller), new debt "
-    "(must be paid back with interest), money coming in, a cost, or nothing much. Facts only, no advice. "
+    "plain: keep it stupid simple — at most 25 everyday words, like telling a friend with NO finance background "
+    "what this means for the company. No jargon: not 'senior secured notes at 95.607' but 'borrowed $1.5B at "
+    "8.5% interest to build a data center'. Say if it means new shares (your slice gets smaller), new debt (must "
+    "be paid back), money coming in, a cost, or nothing much. Facts only, no advice. "
     "dilution: 'yes' if the company sells or registers NEW shares, warrants, pre-funded warrants, convertible "
     "notes or preferred, or sets up / uses an at-the-market program; 'maybe' if it only makes that possible later "
     "(e.g. a shelf registration without a sale); 'no' otherwise. dilution_why: at most 15 words. "
@@ -127,7 +127,7 @@ def summarize(it, company=""):
         if len(text) < 200:
             return None
         r = _ask(text, company or it.get("ticker", ""), it.get("form", ""), it.get("items") or [])
-        out = {"summary": _clean(r.get("summary"), 400), "plain": _clean(r.get("plain"), 300), "dilution": r.get("dilution", "no"),
+        out = {"summary": _clean(r.get("summary"), 400), "plain": _clean(r.get("plain"), 220), "dilution": r.get("dilution", "no"),
                "why": _clean(r.get("dilution_why"), 120),
                "effect": r.get("effect") if r.get("effect") in ("up", "down") else "neutral",
                "effect_why": _clean(r.get("effect_why"), 100)}
