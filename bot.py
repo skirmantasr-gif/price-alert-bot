@@ -149,13 +149,20 @@ BIG_DAY = float(os.environ.get("BIG_DAY_PCT", "0.25"))
 BIG_DAY_STEP = float(os.environ.get("BIG_DAY_STEP", "0.10"))
 BIG_DAY_GAP = int(os.environ.get("BIG_DAY_GAP_SECONDS", "900"))
 BIG_DAY_JUMP = float(os.environ.get("BIG_DAY_JUMP", "0.25"))
+# Owner 2026-12-08 ("3. proceed"): after IMUX's -84% trial-failure crash, six ±10–14% alerts came 16–30 min apart
+# (a $1.25 stock bouncing). On an "extreme day" (≥ EXTREME_DAY vs the previous close) the step widens to
+# EXTREME_STEP and alerts are at least EXTREME_GAP apart (a ≥ BIG_DAY_JUMP leg still goes out at once).
+EXTREME_DAY = float(os.environ.get("EXTREME_DAY_PCT", "0.50"))
+EXTREME_STEP = float(os.environ.get("EXTREME_STEP", "0.20"))
+EXTREME_GAP = int(os.environ.get("EXTREME_GAP_SECONDS", "1800"))
 
 
 def big_day_hold(change, day_chg, step, ref_time, now=None):
     """True = don't alert yet (big-day damping). step = the stock's normal step."""
     if day_chg is None or abs(day_chg) < BIG_DAY:
         return False
-    if abs(change) < max(step, BIG_DAY_STEP):
+    extreme = abs(day_chg) >= EXTREME_DAY
+    if abs(change) < max(step, EXTREME_STEP if extreme else BIG_DAY_STEP):
         return True
     if abs(change) >= BIG_DAY_JUMP:
         return False
@@ -163,7 +170,7 @@ def big_day_hold(change, day_chg, step, ref_time, now=None):
         last = datetime.fromisoformat(ref_time).timestamp()
     except Exception:
         return False
-    return (now or time.time()) - last < BIG_DAY_GAP
+    return (now or time.time()) - last < (EXTREME_GAP if extreme else BIG_DAY_GAP)
 HEARTBEAT_ROLE = os.environ.get("HEARTBEAT_ROLE", "").strip().lower()
 # 🌙 23/5 trading (from Sun 2026-12-06 21:00 New York): overnight session 20:00-04:00 New York, thin trading.
 # Owner 2026-12-06 ("2. b"): overnight moves alert only when they are OVERNIGHT_X times the stock's normal step;

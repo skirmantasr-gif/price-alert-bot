@@ -684,7 +684,7 @@ def account(st, key, now, data):
     total = cash + reserved + stock_val
     realized = sum(c["eur"] for c in pf["closed"])
     invested = sum(p.get("cost", SIZE_EUR) for p in pf["open"].values())
-    head = (f"{name}: <b>€{total:.2f}</b> ({_pct(total / base(pf) - 1)}{_put_in(pf)}){_dd(pf.get('eq'))}\n"
+    head = (f"{name}: <b>€{total:.2f}</b> ({_pct(total / base(pf) - 1)}{_put_in(pf)}){_dd(curve(pf))}\n"
             f"   💵 Free cash €{cash:.2f}" + (f" · ⏳ reserved €{reserved:.0f}" if reserved else "")
             + (f" · 📈 in stocks €{stock_val:.2f}" if pf["open"] else "") + (f" (invested €{invested:.0f}, {stock_val - invested:+.2f})" if invested else "")
             + (f"\n   ✔️ Closed trades: {len(pf['closed'])}, profit {realized:+.2f} €" if pf["closed"] else "")

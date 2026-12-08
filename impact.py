@@ -456,6 +456,11 @@ def assign(items, companies, notify):
     for it in todo:
         if it["kind"] == "sec":
             it["impact"] = (*rule_sec(it), "rules")
+            # Owner 2026-12-08 ("1. proceed"): IMUX 8-K "both Phase 3 trials missed" was labelled ⚪ Neutral. When the
+            # rules see nothing, use the direction the AI gave after reading the filing (🤖 summary); at most "medium".
+            s = it.get("ai_sum") or {}
+            if it["impact"][0] == "neutral" and s.get("effect") in ("up", "down"):
+                it["impact"] = (s["effect"], "medium", _clean_reason(s.get("effect_why")), "ai")
         elif it["kind"] == "gov":
             it["impact"] = ("up", "low", f"federal contract {money(it['amount'])} (may already be public)", "rules")
     if news and ai_enabled():
