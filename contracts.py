@@ -1073,6 +1073,13 @@ class ContractScanner:
             big = False  # can't be bought on the owner's platforms: inform quietly
         it = {**it, "age_h": age_h, "first_h": first_h, "first_src": first_src, "traded": traded}
         text = self.format(it, r, sym, name, usd, cap, ratio, big)
+        if learn:
+            try:      # 📏 C (owner 2026-12-08)
+                tr = learn.source_line("contract", conf="high" if big else "low")
+                if tr:
+                    text += "\n" + html.escape(tr)
+            except Exception:
+                pass
         try:
             import context
             ctx = context.lines(sym, market=False)

@@ -414,6 +414,10 @@ def message(tk, company, n, total, rows, cap=None, now_px=None, avg_px=None, dv=
     if also:
         lines.append("⚠️ Also SOLD in the same 2 weeks: " + " · ".join(
             f"{html.escape(o.title())} {_usd(v)}" for o, v in sorted(also, key=lambda x: -x[1])))
+    others = sorted(((o, v) for o, v in (sold or {}).items() if o not in buyers and v >= 100_000), key=lambda x: -x[1])
+    if others:
+        lines.append(f"🔍 Other insiders SOLD {_usd(sum(v for _, v in others))} in the same 2 weeks: " + " · ".join(
+            f"{html.escape(o.title())} {_usd(v)}" for o, v in others[:3]) + (f" +{len(others) - 3} more" if len(others) > 3 else ""))
     facts = []
     if cap:
         facts.append(f"value {_usd(cap) if cap < 1e9 else f'${cap / 1e9:.1f}B'}")
@@ -684,6 +688,14 @@ class InsiderWatch:
                     text += "\n" + "\n".join(ctx)
             except Exception:
                 pass
+            try:      # 🔍 A + 📏 C (owner 2026-12-08 "PROCEED with a b c")
+                import factcheck
+                fc = factcheck.planned_sales_line(factcheck.planned_sales(st.get("ciks", {}).get(tk)))
+                import learn
+                tr = learn.source_line("insider")
+                text += "".join("\n" + x for x in (fc, tr) if x)
+            except Exception as e:
+                log.warning("Insider fact-check failed: %s", type(e).__name__)
             hz = horizon_lines(n, px, daily_sigma(tk))   # 🔭 at the very end (owner 2026-11-23)
             if hz:
                 text += "\n" + "\n".join(hz)

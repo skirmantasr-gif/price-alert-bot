@@ -1159,6 +1159,14 @@ class NewsWatcher:
             except Exception:
                 pass
         if lab:
+            try:              # 🔍 A (owner 2026-12-08): the call vs what the price is already doing today
+                import factcheck
+                am = factcheck.against_move(it["ticker"], (it.get("impact") or ("",))[0])
+                if am:
+                    lab += "\n" + am
+            except Exception:
+                pass
+        if lab:
             head, _, tail = msg.rpartition("\n")  # impact goes above the link line
             msg = f"{head}\n{html.escape(lab)}\n{tail}" if head else f"{msg}\n{html.escape(lab)}"
         return msg

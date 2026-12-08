@@ -309,14 +309,39 @@ def track_line(src, impact, st=None):
     d, conf, _, by = impact
     st = _st_ro if st is None else st
     ps = [p for p in (st or {}).get("p", []) if "r" in p and p.get("src") == src and p.get("by") == by
-          and p.get("c") == conf]
+          and p.get("c") == conf and p.get("m") == METHOD]     # only calls scored the fair way (next open)
     ps = sorted(ps, key=lambda p: p["t"])[-TRACK_LAST:]
     if len(ps) < TRACK_MIN:
         return ""
     g = _group(ps)
     return (f"📏 Track record: right {g['right_of_all_pct']}% of the last {g['n']} \"{CONF_WORD.get(conf, conf)}\" "
             f"{SRC_WORD.get(src, src)} calls{' (AI)' if by == 'ai' else ''} — moved >{FLAT:g}% the called way by the "
-            f"next close; average {g['edge_pct']:+.1f}% in the called direction")
+            f"next close (from the next open if it came while the market was shut); average {g['edge_pct']:+.1f}% "
+            f"in the called direction")
+
+
+# Owner 2026-12-08 ("PROCEED with a b c", part C): every scored alert type shows what the bot's own past posts of
+# that type did — measured the fair way (from the next open when the alert came while the market was shut).
+SOURCE_WORD = {"insider": "insider-cluster posts", "contract": "contract-win posts", "premarket": "pre-market posts",
+               "salesignal": "sale-signal posts"}
+
+
+def source_line(src, st=None, conf=None):
+    """'📏 Bot's last 40 insider-cluster posts: rose in 47% by the 3rd close, average −0.5% …' or ''."""
+    if not ON:
+        return ""
+    st = _st_ro if st is None else st
+    ps = [p for p in (st or {}).get("p", []) if p.get("src") == src and p.get("m") == METHOD and "r" in p
+          and (conf is None or p.get("c") == conf)]
+    ps = sorted(ps, key=lambda p: p["t"])[-TRACK_LAST:]
+    if len(ps) < TRACK_MIN:
+        return ""
+    vals = [(p["r3"] if "r3" in p else p["r"]) * (1 if p["d"] == "up" else -1) for p in ps]
+    rose = sum(v > 0 for v in vals) * 100 // len(vals)
+    mid = sorted(vals)[len(vals) // 2]
+    return (f"📏 The bot's last {len(ps)} {SOURCE_WORD.get(src, src + ' posts')}: went the called way in {rose}% by the "
+            f"3rd close · middle {mid:+.1f}% · average {sum(vals) / len(vals):+.1f}% (from the next open when the "
+            f"market was shut)")
 
 
 def _record_text(g):

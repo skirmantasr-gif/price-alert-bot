@@ -38,6 +38,7 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 import sys
 import time
 import urllib.error
@@ -251,6 +252,9 @@ def telegram_api(method, params):
         return None
 
 
+_tl = threading.local()     # message_id of this thread's last sent message (🔍 fact-check replies to it)
+
+
 def telegram_call(method, params, chat=None):
     url = f"https://api.telegram.org/bot{TOKEN}/{method}"
     data = urllib.parse.urlencode({"chat_id": chat or CHAT_ID, **params}).encode()
@@ -258,7 +262,9 @@ def telegram_call(method, params, chat=None):
         try:
             req = urllib.request.Request(url, data=data, headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=20) as r:
-                if json.loads(r.read().decode()).get("ok"):
+                j = json.loads(r.read().decode())
+                if j.get("ok"):
+                    _tl.msg_id = (j.get("result") or {}).get("message_id") if isinstance(j.get("result"), dict) else None
                     return True
         except urllib.error.HTTPError as e:
             wait = 3 * (attempt + 1)
@@ -364,9 +370,30 @@ def send_telegram(text, silent=None, chat=None):
             first = r
             if not r:
                 return r               # nothing went out: the caller may retry the whole message
+            _fact_check(text, getattr(_tl, "msg_id", None) if r is True else None, chat)
         elif not r:
             log.warning("Telegram: part %d of %d not sent", i + 1, len(parts))
     return first
+
+
+def _fact_check(text, msg_id, chat):
+    """🔍 B (owner 2026-12-08): a loud $TICKER alert gets an AI fact-check as a quiet reply, a few seconds later."""
+    try:
+        import factcheck
+        tk = lead_ticker(text)
+        if not factcheck.wants_review(text, tk):
+            return
+        _tl.msg_id = None
+
+        def reply(line):
+            p = {"text": line, "parse_mode": "HTML", "disable_web_page_preview": "true", "disable_notification": "true"}
+            if msg_id:
+                p["reply_to_message_id"] = msg_id
+                p["allow_sending_without_reply"] = "true"
+            telegram_call("sendMessage", p, chat)
+        factcheck.review_later(text, tk, reply)
+    except Exception as e:
+        log.warning("Fact-check: not started (%s)", type(e).__name__)
 
 
 _LEAD = re.compile(r"\$([A-Z][A-Z0-9]{0,5}(?:\.[A-Z])?)\b")

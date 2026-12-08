@@ -620,6 +620,13 @@ class MoversWatch:
             if rows:
                 lines.append(head)
                 lines += [self._line(r, pre=True) for r in rows]
+        try:      # 📏 C (owner 2026-12-08)
+            import learn
+            tr = learn.source_line("premarket")
+            if tr:
+                lines.append(html.escape(tr))
+        except Exception:
+            pass
         lines.append("<i>Pre-market moves often fade or grow at the 9:30 open — not a buy signal. Most big winners "
                      "move on news nobody knew in advance.</i>")
         (self.send_pre or self.send)("\n".join(lines), False)

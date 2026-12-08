@@ -1059,6 +1059,14 @@ class BuyoutWatch:
                 ctx = context.lines(x["t"], market=False)
             except Exception:
                 ctx = []
+            if not control:
+                try:  # 📏 C (owner 2026-12-08)
+                    import learn
+                    tr = learn.source_line("salesignal")
+                    if tr:
+                        extra.append(tr)
+                except Exception:
+                    pass
             rumour = x["type"] == "rumour"
             head = "TAKEOVER RUMOUR" if rumour else "CONTROL CHANGE" if control else "PUBLIC SALE SIGNAL"
             self.send(f"🎯{'🗣️' if rumour else '🔀' if control else '📣'} <b>${x['t']}</b> "
