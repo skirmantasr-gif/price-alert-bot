@@ -281,6 +281,19 @@ def _price_at(data, tk, ts):
     return bars[-1][2] if bars else None
 
 
+def _late(order_t, fill_t):
+    """'' (filled within 15 min), 'open' (ordered while the market was shut → next opening price) or minutes waited
+    for the first trade of a thin stock (owner 2026-12-08: URSB filled 28 min later in open market was shown as
+    'next opening price')."""
+    if fill_t - order_t <= 900:
+        return ""
+    from zoneinfo import ZoneInfo
+    ny = ZoneInfo("America/New_York")
+    o, f = datetime.fromtimestamp(order_t, ny), datetime.fromtimestamp(fill_t, ny)
+    shut = o.weekday() >= 5 or not ((9, 30) <= (o.hour, o.minute) < (16, 0)) or o.date() != f.date()
+    return "open" if shut else int((fill_t - order_t) // 60)
+
+
 def _first_bar(bars, t):
     for b in bars:
         if b[0] >= t:
@@ -386,7 +399,7 @@ def step(st, now, data, data_ext=None):
                 pf["open"][tk] = {"p0": fill, "eur": size * (1 - FEE), "cost": size, "t": int(b[0]), "day": b[3],
                                   "src": o["src"], "c": o["c"]}
                 _log(pf, now, a="buy", tk=tk, p=fill, at=int(b[0]), src=o["src"], c=o["c"], eur=size,
-                     late=b[0] - o["t"] > 900)
+                     late=_late(o["t"], b[0]))
             elif now - o["t"] > 7 * 86400:
                 pf["pending"].pop(tk)
                 _refund(pf, o, now, tk)
@@ -492,6 +505,14 @@ def _when(e):
     return f" ({_local(at)})" if at else ""
 
 
+def _late_text(late):
+    if late is True or late == "open":          # True = older log entries
+        return " — next opening price"
+    if late:
+        return f" — first trade {late} min after the order (thinly traded)"
+    return ""
+
+
 def _line(e, names):
     tk = html.escape(e["tk"])
     if e["a"] == "order":
@@ -499,7 +520,7 @@ def _line(e, names):
                 f"fills at the next real market price (if the market is closed: the next opening price) {names}")
     if e["a"] == "buy":
         return (f"🟢 Bought <b>${tk}</b> €{e.get('eur', SIZE_EUR):.0f} at {e['p']:,.4g}{_when(e)}"
-                f"{' — next opening price' if e.get('late') else ''} ({SRC.get(e['src'], e['src'])}, "
+                f"{_late_text(e.get('late'))} ({SRC.get(e['src'], e['src'])}, "
                 f"{CONF.get(e['c'], e['c'])}) {names}")
     if e["a"] == "skip":
         return f"⏭️ Skipped <b>${tk}</b> ({html.escape(e['why'])}) {names}"

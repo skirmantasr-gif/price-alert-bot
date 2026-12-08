@@ -164,7 +164,26 @@ def market_cap(sym):
             _CAPS[sym] = float(vals[-1]["reportedValue"]["raw"]) if vals else None
         except Exception:
             _CAPS[sym] = None
+        if _CAPS[sym] is None:
+            _CAPS[sym] = nasdaq_cap(sym)
     return _CAPS[sym]
+
+
+NASDAQ_SUMMARY = "https://api.nasdaq.com/api/quote/{}/summary?assetclass=stocks"
+
+
+def nasdaq_cap(sym):
+    """Backup: Nasdaq's quote summary (owner 2026-12-08: Yahoo's trailingMarketCap came back EMPTY for every stock,
+    so 💧 'big company → at most medium' never applied — ORCL showed Dilution risk HIGH). Handles ADRs (TSM right)."""
+    if "." in sym or "^" in sym:
+        return None
+    try:
+        d = json.loads(_get(NASDAQ_SUMMARY.format(urllib.parse.quote(sym)), timeout=15))
+        v = (((d.get("data") or {}).get("summaryData") or {}).get("MarketCap") or {}).get("value") or ""
+        v = float(v.replace(",", "").replace("$", "")) if re.fullmatch(r"\$?[\d,]+(\.\d+)?", v.strip()) else 0
+        return v if v > 0 else None
+    except Exception:
+        return None
 
 
 GLITCH_PCT, GLITCH_CAP = 50, 20e9

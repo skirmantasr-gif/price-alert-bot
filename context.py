@@ -145,16 +145,31 @@ def market_cap(sym):
     """Market value in $ from Yahoo's public statements data, or None."""
     def f():
         now = int(time.time())
-        d = json.loads(_get("https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/"
-                            + urllib.parse.quote(sym) + "?" + urllib.parse.urlencode(
-                                {"type": "trailingMarketCap", "period1": now - 30 * 86400, "period2": now + 86400}),
-                            timeout=15))
-        for r in d["timeseries"]["result"]:
-            v = [x["reportedValue"]["raw"] for x in (r.get("trailingMarketCap") or []) if x]
-            if v:
-                return v[-1]
-        return None
+        try:
+            d = json.loads(_get("https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/"
+                                + urllib.parse.quote(sym) + "?" + urllib.parse.urlencode(
+                                    {"type": "trailingMarketCap", "period1": now - 30 * 86400, "period2": now + 86400}),
+                                timeout=15))
+            for r in d["timeseries"]["result"]:
+                v = [x["reportedValue"]["raw"] for x in (r.get("trailingMarketCap") or []) if x]
+                if v:
+                    return v[-1]
+        except Exception:
+            pass
+        v = _nasdaq_cap(sym)
+        if v is None:
+            raise ValueError("no market value")     # retried in 10 minutes, not cached for 12 h
+        return v
     return _cached("mcap:" + sym, 12 * 3600, f)
+
+
+def _nasdaq_cap(sym):
+    """Yahoo's market value came back empty for every stock (2026-12-08) → Nasdaq's quote summary."""
+    try:
+        import movers
+        return movers.nasdaq_cap(sym)
+    except Exception:
+        return None
 
 
 def cash_burn(sym):
