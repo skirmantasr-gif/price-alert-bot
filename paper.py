@@ -525,10 +525,27 @@ def trade_lines(st, since, short=True):
             if not (e["a"] == "order" and e["tk"] in filled)]  # order already filled/cancelled: show only that
 
 
+# Owner 2026-12-08 ("3. do it"): real money is moving to Trading 212, so the record that counts is the trades T212
+# could have made. Exchanges T212 doesn't offer (contracts.WHERE ❌ for T212 + NOT_ON_PLATFORMS): ASX, Hong Kong,
+# Tokyo, Toronto/TSX-V, Shanghai/Shenzhen, India, Taiwan, Korea. Those trades still move the pretend money, but the
+# stats line and the real-money rule leave them out. Unknown suffix = counted (US class shares like BRK.B).
+NOT_T212 = {"AX", "HK", "T", "TO", "V", "SS", "SZ", "NS", "BO", "TW", "TWO", "KS", "KQ"}
+
+
+def t212_ok(tk):
+    return "." not in tk or tk.rsplit(".", 1)[1].upper() not in NOT_T212
+
+
+def counted(pf):
+    """Closed trades that count for the record (on markets Trading 212 offers)."""
+    return [x for x in pf["closed"] if t212_ok(x.get("tk") or "")]
+
+
 def stats(pf):
-    c = pf["closed"]
+    left_out = len(pf["closed"]) - len(counted(pf))
+    c = counted(pf)
     if not c:
-        return ""
+        return (f"   🚫 {left_out} closed trade(s) on markets Trading 212 doesn't offer — not counted" if left_out else "")
     wins = [x["ret"] for x in c if x["ret"] > 0]
     loss = [x["ret"] for x in c if x["ret"] <= 0]
     pfac = sum(wins) / -sum(loss) if loss and sum(loss) < 0 else None
@@ -536,6 +553,8 @@ def stats(pf):
     out = (f"   {len(wins)}/{len(c)} won · avg trade {sum(x['ret'] for x in c) / len(c) * 100:+.1f}%"
            + (f" · vs S&P {sum(vs) / len(vs) * 100:+.1f}%/trade" if vs else "")
            + (f" · profit factor {pfac:.2f}" if pfac is not None else ""))
+    if left_out:
+        out += f" · 🚫 {left_out} trade(s) on markets Trading 212 doesn't offer not counted"
     if len(c) < 30:
         out += f" · <i>only {len(c)} closed trades — too early to judge (30+ needed)</i>"
     return out
@@ -588,15 +607,17 @@ def money_rule(st, now, data):
         if not pf:
             continue
         v = value(pf, now, data)
-        vs = [x["vs"] for x in pf["closed"] if x.get("vs") is not None]
+        cl = counted(pf)                         # only trades Trading 212 could have made (2026-12-08)
+        vs = [x["vs"] for x in cl if x.get("vs") is not None]
         v100 = v / base(pf) * START_EUR          # as if €100 were put in (top-ups removed)
         eq = curve(pf) + [v100]
         off_top = v100 / max([START_EUR] + eq) - 1
-        if len(pf["closed"]) >= RULE_TRADES and v > bv and vs and sum(vs) / len(vs) > 0:
-            (paused if off_top <= RULE_STOP else ok).append((name.split()[0], len(pf["closed"]), v, off_top))
-        if best is None or (len(pf["closed"]), v) > (best[1], best[2]):
-            best = (name.split()[0], len(pf["closed"]), v)
-    head = "💶 <b>Real-money rule</b> (30+ closed trades and ahead of the S&P; stop at −15% from the top): "
+        if len(cl) >= RULE_TRADES and v > bv and vs and sum(vs) / len(vs) > 0:
+            (paused if off_top <= RULE_STOP else ok).append((name.split()[0], len(cl), v, off_top))
+        if best is None or (len(cl), v) > (best[1], best[2]):
+            best = (name.split()[0], len(cl), v)
+    head = ("💶 <b>Real-money rule</b> (30+ closed trades on Trading 212 markets and ahead of the S&P; "
+            "stop at −15% from the top): ")
     if ok:
         return head + "✅ " + ", ".join(f"{n} passes ({c} trades, €{v:.2f} vs S&P €{bv:.2f})" for n, c, v, _ in ok) + \
             " — start small; the rule is checked again every day"

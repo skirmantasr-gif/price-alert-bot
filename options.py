@@ -419,6 +419,11 @@ class UnusualWatch:
                 seen[f"{t}:{u[0]}:{u[1]}:{u[2]}"] = 1
             if not new:
                 continue          # only deep in-the-money churn: nothing worth a message
+            ln = lean(s.get("unusual", []), price=s.get("price"))
+            if not ln or ln["dir"] not in ("up", "down"):
+                # owner 2026-12-08: "no information whether price is supposed to go up or down" (KLAR 2028 puts,
+                # left out of the lean as a long-dated hedge) - post only when the bets point one way
+                continue
             lines = [f"🎲 <b>${html.escape(t)}</b> unusual options activity"]
             for exp, cp, k, vol, oi, usd in new:
                 lines.append(f"• {vol:,} {'calls' if cp == 'C' else 'puts'} {_p(k)} {_d(exp)} · {_x(vol, oi)} · "
@@ -426,10 +431,9 @@ class UnusualWatch:
             if deep:
                 lines.append(f"• +{len(deep)} deep in-the-money trade{'s' if len(deep) > 1 else ''} "
                              f"({_m(sum(u[5] for u in deep))}) left out — mostly closing/rolling old positions, not new bets")
-            ln = lean(s.get("unusual", []), price=s.get("price"))
             if ln:
                 lines.append(lean_line(ln))
-                if ln["dir"] in ("up", "down") and s.get("price") and not any(
+                if s.get("price") and not any(
                         x["t"] == t and x["made"] == today and x["dir"] == ln["dir"] for x in leans):
                     leans.append({"t": t, "dir": ln["dir"], "until": ln["until"], "p0": s["price"], "made": today})
                     del leans[:-300]
