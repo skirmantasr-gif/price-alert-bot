@@ -1,6 +1,6 @@
 """🎲 Options context: expiry dates, max pain, walls, expected move, unusual activity. No network."""
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from unittest import mock
 
 import options
@@ -74,7 +74,8 @@ class Basics(unittest.TestCase):
 class Unusual(unittest.TestCase):
     def test_once_per_contract_per_day(self):
         s = options.summarize(*options.parse(chain()), today=TODAY)
-        s["unusual"] = [("2026-11-20", "C", 11.0, 3000, 100, 135000.0)]
+        exp = (date.today() + timedelta(days=30)).isoformat()              # 30 days out, near the price: a lean
+        s["unusual"] = [(exp, "C", 11.0, 3000, 100, 135000.0)]
         sent = []
         w = options.UnusualWatch(lambda t, q: sent.append((t, q)), ["ZNTX"])
         state = {}
@@ -85,8 +86,20 @@ class Unusual(unittest.TestCase):
             w.last = float("-inf")
             self.assertFalse(w.check(state, False))                       # market closed: nothing
         self.assertEqual(len(sent), 1)
-        self.assertIn("3,000 calls $11.00 Fri Nov 20 · 30× the open positions", sent[0][0])
+        self.assertIn("3,000 calls $11.00 ", sent[0][0])
+        self.assertIn("30× the open positions", sent[0][0])
+        self.assertIn("expect a RISE", sent[0][0])
         self.assertTrue(sent[0][1])                                       # quiet
+
+    def test_no_direction_no_message(self):
+        """Owner 2026-12-08: KLAR 2028 puts (a long-dated hedge, no lean) were posted without saying up or down."""
+        s = options.summarize(*options.parse(chain()), today=TODAY)
+        s["unusual"] = [("2028-01-21", "P", 10.0, 3002, 1000, 1_000_000.0)]
+        sent = []
+        w = options.UnusualWatch(lambda t, q: sent.append((t, q)), ["ZNTX"])
+        with mock.patch.object(options, "get", lambda t: s):
+            w.check({}, True)
+        self.assertEqual(sent, [])
 
 
 if __name__ == "__main__":
