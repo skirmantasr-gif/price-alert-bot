@@ -18,12 +18,13 @@ class Morning(unittest.TestCase):
         p = [{"ticker": "ZNTX", "reason": "FDA decision due today", "chance": "high", "lean": "either",
               "link": "https://example.com/n"},
              {"ticker": "AAA", "reason": "Q3 beat", "chance": "medium", "lean": "up", "link": ""}]
-        text = morning.message(self.res(p, [("ZNTX", 0.08), ("BBB", 0.01)]), {"ZNTX"}, [], (1, 2),
+        text = morning.message(self.res(p, [("ZNTX", "up", 0.08), ("BBB", "down", -0.01)]), {"ZNTX"}, [],
+                               (15, 30, -24.4, "Dec 4"),
                                "💶 <b>Real-money rule</b> (...): ❌ not yet — most trades: 👍 18/30 closed, €95")
         self.assertIn("★ <b>$ZNTX</b> 🔥↕️ FDA decision due today", text)
         self.assertIn('<a href="https://example.com/n">news</a>', text)
         self.assertNotIn("$AAA</b> 📈 Q3 beat <a", text)
-        self.assertIn("Yesterday: 1 of 2 moved 5%+", text)
+        self.assertIn("Yesterday from the open: 📈📉 calls 1 of 2 right (avg +3.5%) · since Dec 4: 15/30, avg -0.8%", text)
         self.assertIn("Real-money rule: not yet (18/30 trades)", text)
         self.assertLess(len(text.split("\n")), 9)
 
