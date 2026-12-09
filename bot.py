@@ -897,6 +897,12 @@ def check(ticker, state, errors, volume=None):
     ref = s["ref"]
     change = price / ref - 1
     step = THRESHOLDS.get(ticker, 0.02)
+    try:                       # 🔥 hot list (FDA date / trial results due / by hand): smaller step
+        import hot
+        if ticker in hot.current(state, list(THRESHOLDS)):
+            step = min(step, hot.HOT_STEP)
+    except Exception:
+        pass
     day_chg0 = price / prev_close - 1 if prev_close else None
     if catalysts and HEARTBEAT_ROLE != "phone" and day_chg0 is not None:
         try:

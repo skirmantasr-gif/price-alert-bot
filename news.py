@@ -542,6 +542,7 @@ def _fresh_only(d, now=None):
     return d is not None and (now - d).total_seconds() <= (NEWS_MAX_AGE_HOURS + 1) * 3600
 
 
+WIRE_SRC = re.compile(r"pr ?newswire|globe ?newswire|business ?wire|access ?wire|newsfile|company site", re.I)
 BZ_TICKER = re.compile(r'data-ticker="([A-Z][A-Z0-9.\-]{0,9})"')
 
 
@@ -1100,10 +1101,21 @@ class NewsWatcher:
         if do_ir:
             self.last_ir = mono
         tv_targets = set()
+        if not fast:
+            try:
+                import hot
+                self.hot = hot.current(state, self.tickers)
+                note = hot.announce(state, self.hot)
+                if note:
+                    changed = True
+                    self.send(note)
+            except Exception as e:
+                log.warning("Hot list failed: %s", type(e).__name__)
         if not fast and TV_ON and self.tickers:
             n = len(self.tickers)
             tv_targets = {self.tickers[(self.tv_turn + i) % n] for i in range(min(TV_PER_ROUND, n))}
             self.tv_turn = (self.tv_turn + TV_PER_ROUND) % n
+            tv_targets |= set(getattr(self, "hot", {}))     # 🔥 hot stocks: every round
         for t in ([] if fast else self.tickers):
             srcs = ([("Google", google_news)] if t in g_targets else []) + [("Yahoo", yahoo_news)] \
                 + ([("SeekingAlpha", seekingalpha_news)] if do_sa else []) \
@@ -1339,7 +1351,8 @@ class NewsWatcher:
             if form.startswith("424B"):
                 label = f"{form} (prospectus — often an OFFERING)"
             items = [f"{x} {ITEMS_8K[x]}" for x in it["items"] if x in ITEMS_8K and x != "9.01"]
-            imp = (bool(IMPORTANT_FORMS.match(form)) or any(x in IMPORTANT_ITEMS for x in it["items"])) and not it.get("reorg")
+            imp = (bool(IMPORTANT_FORMS.match(form)) or any(x in IMPORTANT_ITEMS for x in it["items"])
+                   or t in getattr(self, "hot", {})) and not it.get("reorg")       # 🔥 hot: every filing loud
             lines = [f"{'🚨' if imp else '📄'} <b>${t}</b> SEC filing: <b>{html.escape(label)}</b>"]
             if it.get("reorg"):
                 lines.append("🏠 Internal reorganization (company merging into its own new holding company, "
@@ -1368,6 +1381,10 @@ class NewsWatcher:
         loud = IMPORTANT.search(it["title"]) and not PREVIEW.search(it["title"]) and not it.get("minor") \
             and not LAWFIRM.search(it["title"]) \
             and not (MINOR.search(it["title"]) and not EXEC.search(it["title"]) and not STRONG.search(it["title"]))
+        srcs0 = it.get("sources") or [it.get("source", "")]
+        if t in getattr(self, "hot", {}) and any(WIRE_SRC.search(x or "") for x in srcs0) \
+                and not LAWFIRM.search(it["title"]):
+            loud = True       # 🔥 hot stock: the company's own press release always with sound
         f4 = it.get("f4")
         if f4 and f4[0] == "grant":
             loud = False      # a grant reported as a "purchase": no 🚨
