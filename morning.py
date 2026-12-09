@@ -37,7 +37,11 @@ N = int(os.environ.get("MORNING_N", "8"))
 AH_MIN, AH_MIN_BARS = 0.05, 3         # after-hours move that counts, and trades (5-min bars) needed after the close
 EARN_MIN_CAP = 300e6
 SHORTLIST = 25                        # candidates whose headlines are read and sent to the AI
-HIT = 0.05                            # "moved": 5%+ either way, close vs previous close
+HIT = 0.05                            # "moved": 5%+ either way, close vs previous close (old line, kept in tally)
+# ↩️ Honest scorecard (owner 2026-12-09 "ye"): the list arrives before the US open, so a 📈/📉 call is scored from
+# that day's OPEN to its close, in the called direction (the after-hours gap that happened before the alert does not
+# count). Seeded with the hand-scored Dec 4–9 picks: 14 of 28 right, average −1.0% (sum −27.4%).
+SCORE_SEED = (14, 28, -27.4, "Dec 4")
 NEWS_WORDS = re.compile(
     r"\b(acquir\w*|merger|to be acquired|buyout|tender offer|takeover|go(ing)?[- ]private|FDA|approv\w+|complete "
     r"response|CRL|topline|top-line|phase (2|3|ii|iii)|pivotal|trial (results|data)|met (its )?primary|failed to meet|"
@@ -220,6 +224,27 @@ def rank_ai(cands, n=N):
     return out[:n]
 
 
+def _score_rows(scored_syms, prev_day, chart_fn=None):
+    """↩️ yesterday's list: 📈/📉 calls from yesterday's open to its close, in the called direction (Yahoo daily
+    bars). Old saved lists (plain tickers, no lean) and ↕️ calls are not scored."""
+    chart_fn = chart_fn or movers.chart
+    rows = []
+    for item in scored_syms:
+        s, lean = (item, "either") if isinstance(item, str) else (item[0], item[1])
+        if lean not in ("up", "down"):
+            continue
+        try:
+            ch = chart_fn(s, "10d", "1d")
+            q = ch["indicators"]["quote"][0]
+            bars = [(datetime.fromtimestamp(t, movers.NY).date(), o, c) for t, o, c in
+                    zip(ch["timestamp"], q["open"], q["close"]) if o and c]
+            o, c = next((o, c) for d, o, c in bars if d == prev_day)
+            rows.append((s, lean, (c / o - 1) * (1 if lean == "up" else -1)))
+        except Exception:
+            continue
+    return rows
+
+
 def build(day, fda_today, trials, held, scored_syms):
     """Background job. fda_today: {sym: text}; trials: {sym: {...}}. Returns the result dict for finish()."""
     prev_close = movers.prev_close_utc(day)
@@ -278,17 +303,7 @@ def build(day, fda_today, trials, held, scored_syms):
     if picks is None:
         picks = [{"ticker": c["s"], "reason": "; ".join(facts(c)), "chance": "medium", "lean": "either",
                   "link": next((l for _, l in refs(c) if l), "")} for c in short[:N]]
-    # ↩️ yesterday's list: daily close vs the close before (Yahoo daily bars)
-    score_rows = []
-    for s in scored_syms:
-        try:
-            ch = movers.chart(s, "10d", "1d")
-            bars = [(datetime.fromtimestamp(t, movers.NY).date(), c) for t, c in
-                    zip(ch["timestamp"], ch["indicators"]["quote"][0]["close"]) if c is not None]
-            i = next(k for k, (d, _) in enumerate(bars) if d == prev_day)
-            score_rows.append((s, bars[i][1] / bars[i - 1][1] - 1))
-        except Exception:
-            continue
+    score_rows = _score_rows(scored_syms, prev_day)
     return {"day": day.isoformat(), "picks": picks, "cands": {c["s"]: c for c in short}, "ai": by_ai,
             "n_cands": len(cands), "n_ah": sum(1 for c in cands.values() if c.get("ah")), "n_earn": len(earn),
             "score": score_rows}
@@ -311,6 +326,21 @@ def short_money(line):
     return "💶 Real-money rule: not yet" + (f" ({m.group(1)}/{m.group(2)} trades)" if m else "")
 
 
+def score_line(rows, tally):
+    """'↩️ Yesterday from the open: 📈📉 calls 2 of 3 right (avg +1.4%) · since Dec 4: 16/31, avg −0.8%'."""
+    parts = []
+    if rows:
+        right = sum(1 for r in rows if r[2] > 0)
+        avg = sum(r[2] for r in rows) / len(rows) * 100
+        parts.append(f"↩️ Yesterday from the open: 📈📉 calls {right} of {len(rows)} right (avg {avg:+.1f}%)")
+    if tally and len(tally) >= 3 and tally[1]:
+        lab = f"since {tally[3]}" if len(tally) > 3 else "so far"
+        parts.append(f"{lab}: {tally[0]}/{tally[1]}, avg {tally[2] / tally[1]:+.1f}%")
+    if not parts:
+        return ""
+    return " · ".join(parts) if rows else "↩️ Calls from the open, " + parts[0]
+
+
 def message(res, held, mine, scored_total, money_line=""):
     """Kept short on purpose (owner 2026-12-04: "keep it stupid simple")."""
     lines = [f"🔭 <b>Might move today</b> · {_ny_now().strftime('%a %b %d')}"]
@@ -326,9 +356,9 @@ def message(res, held, mine, scored_total, money_line=""):
     if mine:
         lines.append("")
         lines += mine
-    if res.get("score"):
-        hit = sum(1 for _, ch in res["score"] if abs(ch) >= HIT)
-        lines.append(f"\n↩️ Yesterday: {hit} of {len(res['score'])} moved 5%+")
+    sc = score_line(res.get("score"), scored_total)
+    if sc:
+        lines.append("\n" + sc)
     if short_money(money_line):
         lines.append(short_money(money_line))
     lines.append("<i>May move ≠ buy. 🔥 trigger today · 📈📉 likely way · ↕️ either way</i>")
@@ -461,10 +491,11 @@ class MorningWatch:
         return fda, trials
 
     def finish(self, st, res, state):
-        tot = st.setdefault("tally", [0, 0])
-        if res.get("score"):
-            tot[0] += sum(1 for _, ch in res["score"] if abs(ch) >= HIT)
-            tot[1] += len(res["score"])
+        tot = st.setdefault("tally2", list(SCORE_SEED))
+        for _, _, r in res.get("score") or []:
+            tot[0] += 1 if r > 0 else 0
+            tot[1] += 1
+            tot[2] = round(tot[2] + r * 100, 2)
         today = date.fromisoformat(res["day"])
         full = full_due(st, today)
         mine = my_events(state, self.held, today, full)
@@ -475,7 +506,7 @@ class MorningWatch:
         money = ((state.get("_paper") or {}).get("money_line") or "")
         text = message(res, self.held, mine, tuple(tot), money)
         self.send(text, False)
-        st["last"] = {"day": res["day"], "syms": [p["ticker"] for p in res["picks"]]}
+        st["last"] = {"day": res["day"], "syms": [[p["ticker"], p.get("lean", "either")] for p in res["picks"]]}
         log.info("Morning list sent: %d picks from %d candidates", len(res["picks"]), res["n_cands"])
         return True
 
