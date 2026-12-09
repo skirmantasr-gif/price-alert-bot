@@ -172,6 +172,28 @@ def _money(x):
     return f"${x / 1e9:.1f}B" if x >= 1e9 else f"${x / 1e6:.0f}M" if x >= 1e6 else f"${x:,.0f}"
 
 
+# 🔮 One-month price after past known-activist 13Ds (study 2026-12-09: 667 filings Dec 2024–Dec 2026, from the next
+# open after filing; owner: "prediction regarding a price, short and simple"). (cases, middle %, rose %, low %, high %,
+# vs small caps %). Funds = closed-end funds (Saba/Bulldog/Karpus or FUND/TRUST/INCOME in the name).
+GUESS = {("new", "fund"): (15, 0.7, 60, -1, 7, 3.2, "↗️ slight UP lean"),
+         ("upd", "fund"): (245, 0.1, 51, -3, 3, None, "↔️ flat"),
+         ("new", "co"): (22, 4.1, 59, -17, 10, None, "↔️ coin flip, big swings"),
+         ("upd", "co"): (188, 0.5, 52, -8, 8, None, "↔️ coin flip")}
+FUND_RE = re.compile(r"\b(FUND|TRUST|INCOME|MUNICIPAL|OPPORTUNITIES)\b", re.I)
+
+
+def guess(who, amended, company=""):
+    """'🔮 Price in 1 month: … — N past …: middle +x%, rose y%, usual a% … b%' for a known activist, else ''."""
+    if not who:
+        return ""
+    fund = who in ("Saba Capital", "Bulldog Investors", "Karpus") or bool(FUND_RE.search(company or ""))
+    n, mid, up, lo, hi, vs, label = GUESS[("upd" if amended else "new", "fund" if fund else "co")]
+    kind = ("updates" if amended else "new stakes") + (" in funds" if fund else "")
+    return (f"🔮 Price in 1 month: <b>{label}</b> — {n} past {kind}: middle {mid:+.1f}%"
+            + (f" ({vs:+.0f}% vs small caps)" if vs is not None else "")
+            + f", rose {up}%, usual {lo:+d}% … {hi:+d}%" + (" (few cases)" if n < 30 else ""))
+
+
 def lines(d, amended=False):
     """Message lines (HTML-escaped)."""
     if not d:
@@ -193,6 +215,9 @@ def lines(d, amended=False):
                                                              else " (standard 'may push for' wording)"))
     elif d.get("kw"):
         out.append("🎯 Mentions: " + html.escape(", ".join(d["kw"])))
+    g = guess(who, amended, d.get("issuer") or d.get("company") or "")
+    if g:
+        out.append(g)
     return out
 
 
@@ -258,11 +283,12 @@ class ActivistWatch:
             it = {"form": form, "acc": acc, "link": f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}/{doc}"}
             d = self.info(it) or {"filers": [n for n in names if n != names[0]], "who": who}
             d["who"] = d.get("who") or who
+            d.setdefault("company", company)
             amended = form.upper().endswith("/A")
             msg = [f"🦈 <b>${html.escape(t)}</b> {html.escape(company[:60])}: activist 13D" + (" update" if amended else "")]
             msg += lines(d, amended)
             msg.append(f'<a href="{html.escape(it["link"])}">Open filing</a> · filed {html.escape(filed)}')
-            msg.append("<i>Activists push for buybacks, sales or board changes; it often takes months. Not advice.</i>")
+            msg.append("<i>Past results, not a promise. Not advice.</i>")
             if self.send("\n".join(msg), True):
                 log.info("Activist 13D sent")
         if first:
