@@ -52,6 +52,35 @@ class RuleChecks(unittest.TestCase):
                 mock.patch.object(factcheck, "prices", lambda tk: {"day_pct": -3.0, "now": 1, "closes": []}):
             self.assertEqual(factcheck.against_move("ZNTX", "up"), "")
 
+    def test_latest_price_sees_after_hours_crash(self):
+        # close $2.97 at 21:00 UTC, after-hours bars down to $0.46 (IVA, Dec 8)
+        chart = {"chart": {"result": [{
+            "meta": {"regularMarketPrice": 2.97,
+                     "currentTradingPeriod": {"regular": {"start": 1796740200, "end": 1796763600}}},
+            "timestamp": [1796760000, 1796763600 + 600, 1796763600 + 3600],
+            "indicators": {"quote": [{"close": [3.1, 0.6, 0.46]}]}}]}}
+        with mock.patch.object(factcheck, "_yahoo", lambda url, timeout=10: json.dumps(chart).encode()):
+            lt = factcheck.latest("ZNTX")
+        self.assertEqual(lt["price"], 0.46)
+        self.assertEqual(lt["session"], "after-hours")
+        self.assertEqual(lt["change_vs_last_regular_close_pct"], -84.5)
+        chart["chart"]["result"][0]["timestamp"] = [1796740200 - 900, 1796740200 - 600]
+        chart["chart"]["result"][0]["indicators"]["quote"][0]["close"] = [3.0, 3.2]
+        with mock.patch.object(factcheck, "_yahoo", lambda url, timeout=10: json.dumps(chart).encode()):
+            self.assertEqual(factcheck.latest("ZNTX")["session"], "pre-market")
+        with mock.patch.object(factcheck, "_yahoo", side_effect=OSError):
+            self.assertIsNone(factcheck.latest("ZNTX"))
+
+    def test_facts_include_latest_price(self):
+        with mock.patch.object(factcheck, "prices", lambda tk: {"day_pct": -11.6, "now": 2.97, "closes": []}), \
+                mock.patch.object(factcheck, "latest", lambda tk: {"price": 0.46, "session": "after-hours"}), \
+                mock.patch.object(factcheck, "cik_for", lambda tk: None), \
+                mock.patch.object(factcheck, "headlines", lambda tk: []):
+            f = factcheck.facts("ZNTX")
+        self.assertEqual(f["latest_price_incl_premarket_afterhours"]["price"], 0.46)
+        self.assertIn("after-hours", factcheck.SYSTEM)
+        self.assertIn("outside that window", factcheck.SYSTEM)
+
     def test_others_sold_line_in_insider_post(self):
         rows = [["2026-12-05", "Smith John", "CEO", 400000, False, "a1", 1000],
                 ["2026-12-06", "Doe Jane", "Director", 300000, False, "a2", 900]]

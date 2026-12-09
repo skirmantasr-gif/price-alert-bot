@@ -107,3 +107,20 @@ class Watch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PriceGuess(unittest.TestCase):
+    def test_guess_line(self):
+        g = activist.guess("Saba Capital", True, "ZNTX GROWTH & INCOME FUND LTD")
+        self.assertIn("🔮 Price in 1 month: <b>↔️ flat</b> — 245 past updates in funds", g)
+        self.assertIn("rose 51%, usual -3% … +3%", g)
+        self.assertIn("slight UP lean", activist.guess("Karpus", False))
+        self.assertIn("(few cases)", activist.guess("Icahn", False, "ZNTX Corp"))
+        self.assertIn("coin flip", activist.guess("Icahn", True, "ZNTX Corp"))
+        self.assertEqual(activist.guess("", True, "ZNTX Corp"), "")
+
+    def test_guess_in_lines_only_for_known(self):
+        d = {"filers": ["Icahn Enterprises"], "who": "Icahn", "pct": 7.3, "issuer": "ZNTX Inc"}
+        self.assertTrue(any(x.startswith("🔮") for x in activist.lines(d, True)))
+        d = {"filers": ["Some Person"], "who": "", "pct": 5.1}
+        self.assertFalse(any(x.startswith("🔮") for x in activist.lines(d, False)))
