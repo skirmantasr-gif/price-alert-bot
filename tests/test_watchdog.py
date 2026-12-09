@@ -92,3 +92,61 @@ class Retry(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Loop(unittest.TestCase):
+    """2026-12-09: one run watches for hours (GitHub's timer fired only every 9–12 h)."""
+
+    def run_loop(self, ages, seconds=6 * 600, every=600, fail_at=()):
+        clock = {"t": 1_000_000.0}
+        sent, n = [], {"i": 0}
+
+        def api(token, method, params=None):
+            if method == "sendMessage":
+                sent.append(clock["t"])
+                return {}
+            i = n["i"]
+            n["i"] += 1
+            if i in fail_at:
+                raise TimeoutError()
+            age = ages[min(i, len(ages) - 1)]
+            t = datetime.fromtimestamp(clock["t"] - age * M, timezone.utc)
+            return {"description": t.strftime("server bot OK at %Y-%m-%dT%H:%MZ")}
+
+        def sleep(s):
+            clock["t"] += s
+        with mock.patch.object(watchdog, "api", api), mock.patch("builtins.print"):
+            watchdog.loop("t", "1", seconds=seconds, every=every, clock=lambda: clock["t"], sleep=sleep)
+        return n["i"], sent
+
+    def test_checks_until_time_is_up(self):
+        checks, sent = self.run_loop([5], seconds=6 * 600)
+        self.assertEqual(checks, 7)
+        self.assertEqual(sent, [])
+
+    def test_warns_once_then_every_two_hours(self):
+        checks, sent = self.run_loop([5, 60], seconds=5 * 3600)
+        self.assertEqual(len(sent), 3)              # at 10 min, +2 h, +4 h
+        self.assertEqual(sent[1] - sent[0], 2 * 3600)
+
+    def test_recovery_resets_the_repeat(self):
+        _, sent = self.run_loop([60, 5, 60], seconds=1200)
+        self.assertEqual(len(sent), 2)
+
+    def test_one_failed_check_does_not_end_the_watch(self):
+        checks, _ = self.run_loop([5], seconds=3 * 600, fail_at=(1,))
+        self.assertEqual(checks, 4)
+
+    def test_three_failures_in_a_row_make_the_run_red(self):
+        with self.assertRaises(TimeoutError):
+            self.run_loop([5], seconds=3 * 3600, fail_at=(0, 1, 2))
+
+
+class Workflow(unittest.TestCase):
+    def test_chain_restarts_itself(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "watchdog.yml")) as f:
+            y = f.read()
+        self.assertIn("watchdog.py --loop", y)
+        self.assertIn("gh workflow run watchdog.yml", y)
+        self.assertIn("actions: write", y)
+        self.assertIn("group: server-watchdog", y)
