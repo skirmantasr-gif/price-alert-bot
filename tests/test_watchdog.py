@@ -141,3 +141,13 @@ class Loop(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             self.run_loop([5], seconds=3 * 3600, fail_at=(0, 1, 2))
 
+
+
+class Workflow(unittest.TestCase):
+    def test_chain_restarts_itself(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "watchdog.yml")) as f:
+            y = f.read()
+        self.assertIn("watchdog.py --loop", y)
+        self.assertIn("gh workflow run watchdog.yml", y)
+        self.assertIn("actions: write", y)
+        self.assertIn("group: server-watchdog", y)
