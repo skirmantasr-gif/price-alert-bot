@@ -38,24 +38,37 @@ def _auth():
     return "Basic " + base64.b64encode(raw).decode()
 
 
-def fetch_portfolio():
-    req = urllib.request.Request(API + "/equity/portfolio", headers={"Authorization": _auth(),
-                                                                      "User-Agent": "price-alert-bot"})
-    with urllib.request.urlopen(req, timeout=20) as r:
+def _get(path, timeout=20):
+    req = urllib.request.Request(API + path, headers={"Authorization": _auth(), "User-Agent": "price-alert-bot"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
 
-def symbol(t212_ticker):
-    """'DXYZ_US_EQ' → 'DXYZ'. Non-US listings → None (Yahoo symbols differ; skipped)."""
+def fetch_portfolio():
+    return _get("/equity/portfolio")
+
+
+def fetch_names():
+    """{'HYAC4_US_EQ': 'RMIX', ...} — Trading 212 keeps old SPAC codes (HYAC4 = Suncrete, RMIX); shortName is the
+    real exchange symbol. Rate limit 1 call / 50 s: fetched only when a ticker is unknown, at most every 6 h."""
+    return {x["ticker"]: x.get("shortName") for x in _get("/equity/metadata/instruments", 90)
+            if str(x.get("ticker", "")).endswith("_US_EQ")}
+
+
+def symbol(t212_ticker, names=None):
+    """'DXYZ_US_EQ' → 'DXYZ' ('HYAC4_US_EQ' → 'RMIX' via names). Non-US listings → None (skipped)."""
     t = str(t212_ticker or "")
-    return t[:-len("_US_EQ")].upper() if t.endswith("_US_EQ") and len(t) > 6 else None
+    if not (t.endswith("_US_EQ") and len(t) > 6):
+        return None
+    real = (names or {}).get(t)
+    return (real or t[:-len("_US_EQ")]).upper()
 
 
-def from_api(rows):
+def from_api(rows, names=None):
     """[{t, qty, cost_usd, since, where}] from the portfolio answer (US shares only)."""
     out = {}
     for x in rows or []:
-        t, q, avg = symbol(x.get("ticker")), x.get("quantity"), x.get("averagePrice")
+        t, q, avg = symbol(x.get("ticker"), names), x.get("quantity"), x.get("averagePrice")
         if not t or not isinstance(q, (int, float)) or q <= 0:
             continue
         p = out.setdefault(t, {"t": t, "qty": 0.0, "cost_usd": 0.0, "where": ["Trading 212"]})
@@ -106,8 +119,9 @@ def changes(old, new):
 
 
 class Sync:
-    def __init__(self, send, file, fetch=fetch_portfolio, today=date.today):
+    def __init__(self, send, file, fetch=fetch_portfolio, today=date.today, names=fetch_names):
         self.send, self.file, self.fetch, self.today = send, file, fetch, today
+        self.fetch_names, self.names, self.names_t = names, {}, float("-inf")
         self.last = float("-inf")
         self.empty_once = False
         self.warned = 0.0
@@ -144,7 +158,14 @@ class Sync:
                 d = json.load(f)
         except FileNotFoundError:
             d = {}
-        new = from_api(rows)
+        unknown = {x.get("ticker") for x in rows or []} - set(self.names)
+        if unknown and now - self.names_t >= 6 * 3600:
+            self.names_t = now
+            try:
+                self.names = self.fetch_names() or self.names
+            except Exception as e:
+                log.warning("Trading 212 names failed: %s", type(e).__name__)
+        new = from_api(rows, self.names)
         if not new and d.get("t212") and not self.empty_once:
             self.empty_once = True          # one empty answer could be a glitch: wait for the next sync
             return False
