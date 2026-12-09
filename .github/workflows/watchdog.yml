@@ -1,25 +1,38 @@
 name: Server watchdog
 
-# The bot runs on the Hetzner server since 2026-11-15. Every 30 min GitHub checks the bot's heartbeat
-# (Telegram bot description) and warns in Telegram if the server has gone quiet (watchdog.py).
+# The bot runs on the Hetzner server since 2026-11-15. GitHub checks the bot's heartbeat (Telegram bot description)
+# and warns in Telegram if the server has gone quiet (watchdog.py).
+# 2026-12-09: GitHub's timer fired only every 9-12 h. Now each run watches for ~5.5 h (check every 10 min) and then
+# starts the next run itself (workflow_dispatch is allowed from GITHUB_TOKEN). The timer below only restarts the
+# chain if it ever breaks; the concurrency group keeps at most one watcher running (+ one waiting).
 on:
   schedule:
-    - cron: "7,37 * * * *"
+    - cron: "7 */2 * * *"    # restart only; the chain keeps itself going
   workflow_dispatch: {}
 
 permissions:
   contents: read
+  actions: write
+
+concurrency:
+  group: server-watchdog
+  cancel-in-progress: false
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
         with:
           persist-credentials: false
-      - name: Check server heartbeat
+      - name: Watch server heartbeat (~5.5 h)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.PRICEHINIO_ALERT }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python3 watchdog.py
+        run: python3 watchdog.py --loop
+      - name: Start the next watcher
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run watchdog.yml --repo "$GITHUB_REPOSITORY" --ref main
