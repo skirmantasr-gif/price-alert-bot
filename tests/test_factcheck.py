@@ -172,3 +172,39 @@ class TrackLines(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BiggerPicture(unittest.TestCase):
+    RUN = {"first": "2026-11-18", "owners": {"A": 848_000, "B": 650_000, "C": 540_000, "D": 110_000, "E": 1},
+           "usd": 2_148_001}
+
+    def test_run_line(self):
+        line = factcheck.run_line(self.RUN, 967_000, "2026-11-30")
+        self.assertIn("4 insiders bought $2.1M since Nov 18", line)
+        self.assertEqual(factcheck.run_line(self.RUN, 2_000_000, "2026-11-30"), "")   # not clearly bigger
+        self.assertEqual(factcheck.run_line(self.RUN, 967_000, "2026-11-18"), "")     # no earlier start
+        self.assertEqual(factcheck.run_line(None, 967_000, "2026-11-30"), "")
+
+    def test_buying_run_from_form4s(self):
+        fs = [("4", "2026-12-08", "a1", "x.xml"), ("8-K", "2026-12-03", "a2", "y.htm"), ("4", "2026-11-20", "a3", "z")]
+        parsed = {"a1": {"owner": "Shiiba", "officer_or_director": True, "buys": [("2026-12-07", 100, 4.0)]},
+                  "a3": {"owner": "Eu", "officer_or_director": True, "buys": [("2026-11-18", 1000, 3.83),
+                                                                            ("2026-11-19", 10, 0.5)]}}
+        factcheck._cache.clear()
+        with mock.patch.object(factcheck, "ON", True), mock.patch.object(factcheck, "recent_filings", lambda c, d: fs), \
+                mock.patch.object(insiders, "filing_xml", lambda cik, acc: acc), \
+                mock.patch.object(insiders, "parse_form4", lambda acc: parsed[acc]):
+            r = factcheck.buying_run(7)
+        self.assertEqual(r["first"], "2026-11-18")
+        self.assertEqual(r["usd"], 400 + 3830)
+
+    def test_eightk(self):
+        sub = {"form": ["4", "8-K", "8-K"], "filingDate": ["2099-12-08", "2099-12-03", "2099-11-25"],
+               "items": ["", "1.01,3.02,3.03,7.01,8.01,9.01", "5.02,7.01,9.01"]}
+        factcheck._cache.clear()
+        with mock.patch.object(factcheck, "ON", True), mock.patch.object(factcheck, "_subs", lambda c: sub):
+            k8 = factcheck.recent_8k(7)
+        line = factcheck.eightk_line(k8)
+        self.assertIn("Dec 03 new agreement, new shares issued (unregistered), shareholder rights changed", line)
+        self.assertIn("Nov 25 officer/director change", line)
+        self.assertEqual(factcheck.eightk_line([("2099-12-01", ["7.01", "9.01"])]), "")

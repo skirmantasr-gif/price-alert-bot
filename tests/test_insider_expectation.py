@@ -29,3 +29,11 @@ class Expectation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LabelFollowsMiddle(unittest.TestCase):
+    def test_no_up_label_when_most_fall(self):
+        e = insiders.expectation(3, 3.89, NOW)        # 3+ insiders under $5: rose 49%, middle -1.3%
+        self.assertNotIn("leans UP", e)
+        self.assertIn("coin flip, lottery-like", e)
+        self.assertNotIn("leans UP", insiders.expectation(2, 1.35, NOW))   # rose 51%
