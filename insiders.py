@@ -356,10 +356,14 @@ def expectation(n, price, today=None):
     up, med, avg, vs, cnt = HIST[key]
     until = ((today or datetime.now(timezone.utc)) + timedelta(days=HOLD_DAYS)).strftime("%b %d")
     skewed = avg >= 8 and avg >= 3 * max(med, 1)      # the average is made by a few huge winners
-    if vs >= 1.5 and skewed:
-        verdict = "📈 <b>leans UP, lottery-like</b>: about half fall, a few big winners carry the average"
+    # Owner 2026-12-09 (TMS): "leans UP" next to "middle −1.3%, rose 49%" and 🔭 "coin flip" contradicted itself.
+    # The label now follows the typical case: UP only when most past clusters rose and the middle result is positive.
+    if vs >= 1.5 and up >= 55 and med > 0:
+        verdict = "📈 <b>leans UP</b>, slightly" + (" (a few big winners lift the average)" if skewed else "")
+    elif vs >= 1.5 and skewed:
+        verdict = "↔️ <b>coin flip, lottery-like</b>: about half fall, a few big winners lift the average"
     elif vs >= 1.5:
-        verdict = "📈 <b>leans UP</b>, slightly"
+        verdict = "↔️ <b>about a coin flip</b>, slightly better than small caps on average"
     elif vs > -1.5:
         verdict = "↔️ <b>no real edge</b> over small caps"
     else:
@@ -724,10 +728,14 @@ class InsiderWatch:
                 pass
             try:      # 🔍 A + 📏 C (owner 2026-12-08 "PROCEED with a b c")
                 import factcheck
-                fc = factcheck.planned_sales_line(factcheck.planned_sales(st.get("ciks", {}).get(tk)))
+                cik = st.get("ciks", {}).get(tk)
+                fc = factcheck.planned_sales_line(factcheck.planned_sales(cik))
+                # owner 2026-12-09 (TMS "all good?"): $967k shown, $2.15M since Nov 18; Dec 3 warrant-swap 8-K unseen
+                run = factcheck.run_line(factcheck.buying_run(cik), total, rows[0][0])
+                k8 = factcheck.eightk_line(factcheck.recent_8k(cik))
                 import learn
                 tr = learn.source_line("insider")
-                text += "".join("\n" + x for x in (fc, tr) if x)
+                text += "".join("\n" + x for x in (run, k8, fc, tr) if x)
             except Exception as e:
                 log.warning("Insider fact-check failed: %s", type(e).__name__)
             hz = horizon_lines(n, px, daily_sigma(tk))   # 🔭 at the very end (owner 2026-11-23)

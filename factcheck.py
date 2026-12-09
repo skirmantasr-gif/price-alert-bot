@@ -91,9 +91,15 @@ def cik_for(tk):
         return None
 
 
+def _subs(cik):
+    """SEC submissions 'recent' block for a company (cached 30 min)."""
+    return _cached(("subs", int(cik)), lambda: json.loads(_sec(
+        f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json")).get("filings", {}).get("recent", {}))
+
+
 def recent_filings(cik, days=WINDOW_DAYS):
     """[(form, date, accession, primary document)] of the last `days`, newest first."""
-    d = json.loads(_sec(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json")).get("filings", {}).get("recent", {})
+    d = _subs(cik)
     since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
     out = []
     for f, day, acc, doc in zip(d.get("form", []), d.get("filingDate", []), d.get("accessionNumber", []),
@@ -172,6 +178,91 @@ def insider_trades(cik, filings=None):
         o[0] += sum(sh * px for _, sh, px in p["buys"])
         o[1] += sum(sh * px for _, sh, px in p.get("sells", []))
     return out
+
+
+# ---------------------------------------------------------------- bigger picture for 👥 posts (owner 2026-12-09)
+RUN_DAYS = 60
+RUN_MAX_F4 = 30
+TIME_RUN = float(os.environ.get("FACTCHECK_RUN_SECONDS", "8"))
+
+
+def buying_run(cik, days=RUN_DAYS):
+    """Open-market buys by officers/directors in the last `days` from SEC Form 4s:
+    {'first': date, 'owners': {owner: usd}, 'usd'} or None. Price < $1 ignored (same as insiders.add_buys)."""
+    if not (ON and cik):
+        return None
+
+    def run():
+        import insiders
+        owners, first, t0 = {}, "", time.time()
+        for f, _, acc, _ in [x for x in recent_filings(cik, days) if x[0] == "4"][:RUN_MAX_F4]:
+            if time.time() - t0 > TIME_RUN:
+                break
+            try:
+                p = insiders.parse_form4(insiders.filing_xml(int(cik), acc))
+            except Exception:
+                continue
+            b = [(d, sh, px) for d, sh, px in p["buys"] if px >= 1.0]
+            if not (p["officer_or_director"] and b):
+                continue
+            owners[p["owner"]] = owners.get(p["owner"], 0) + sum(sh * px for _, sh, px in b)
+            d0 = min(d for d, _, _ in b)
+            first = min(first, d0) if first else d0
+        return {"first": first, "owners": owners, "usd": sum(owners.values())} if owners else None
+    try:
+        return _cached(("run", int(cik), days), run)
+    except Exception as e:
+        log.info("Fact-check: buying-run lookup failed (%s)", type(e).__name__)
+        return None
+
+
+def run_line(run, shown_usd, shown_first):
+    """'📈 Bigger picture: 5 insiders bought $2.15M since Nov 18' when the buying started earlier and is clearly
+    bigger than the cluster shown, else ''."""
+    if not run or not run["first"] or run["first"] >= shown_first or run["usd"] < shown_usd * 1.2 + 50_000:
+        return ""
+    since = datetime.strptime(run["first"], "%Y-%m-%d").strftime("%b %d")
+    n = sum(1 for v in run["owners"].values() if v >= 10_000)     # same $10k floor as insiders.MIN_BUYER_USD
+    return (f"📈 Bigger picture: {n} insider{'s' * (n != 1)} bought {_usd(run['usd'])} since {since} "
+            f"(the list above shows only the last 2 weeks)")
+
+
+# 8-K item numbers → plain words (only the ones that matter to a buyer; 7.01 / 9.01 are just exhibits / press)
+ITEMS_8K = {"1.01": "new agreement", "1.02": "agreement ended", "1.03": "BANKRUPTCY", "2.01": "deal closed",
+            "2.02": "results", "2.03": "new debt", "2.04": "debt default/acceleration", "2.05": "cost cuts",
+            "2.06": "write-down", "3.01": "exchange listing notice", "3.02": "new shares issued (unregistered)",
+            "3.03": "shareholder rights changed", "4.01": "auditor change", "4.02": "past results unreliable",
+            "5.01": "control change", "5.02": "officer/director change", "5.03": "bylaws/charter change",
+            "5.07": "shareholder vote", "8.01": "other event"}
+
+
+def recent_8k(cik, days=WINDOW_DAYS):
+    """[(date, [item numbers])] of 8-Ks in the last `days`, newest first, or []."""
+    if not (ON and cik):
+        return []
+    try:
+        d = _subs(cik)
+    except Exception as e:
+        log.info("Fact-check: 8-K lookup failed (%s)", type(e).__name__)
+        return []
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+    out = []
+    for f, day, items in zip(d.get("form", []), d.get("filingDate", []), d.get("items", [""] * len(d.get("form", [])))):
+        if day < since:
+            break
+        if f in ("8-K", "8-K/A"):
+            out.append((day, [i.strip() for i in (items or "").split(",") if i.strip()]))
+    return out
+
+
+def eightk_line(k8):
+    """'📄 Company news filed (8-K): Dec 03 new agreement, new shares issued … · Nov 25 officer/director change'."""
+    parts = []
+    for day, items in k8[:3]:
+        words = [ITEMS_8K[i] for i in items if i in ITEMS_8K]
+        if words:
+            parts.append(datetime.strptime(day, "%Y-%m-%d").strftime("%b %d") + " " + ", ".join(dict.fromkeys(words)))
+    return ("📄 Company filings (8-K) in the last 2 weeks: " + " · ".join(parts)) if parts else ""
 
 
 # ---------------------------------------------------------------- price facts
