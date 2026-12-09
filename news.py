@@ -73,6 +73,17 @@ USASPENDING_ON = os.environ.get("USASPENDING", "").strip().lower() == "true"
 CALENDAR_SECONDS = 6 * 3600       # Google News search for announced earnings / FDA dates
 SA_SECONDS = int(os.environ.get("SA_SECONDS", "60"))  # Seeking Alpha per-stock feed (Google lists SA items hours late)
 LATE_HOURS = 1.0                  # older than this when first seen → "⏰ published Xh ago", arrives silently
+# 2026-12-09 (owner: "why do I still get old news?"): Google News listed Benzinga / MarketBeat / analyst stories 2–6 h
+# late and blocked the server ~6×/day, then sent the backlog at once. Two free direct sources had them on time:
+BENZINGA_SECONDS = int(os.environ.get("BENZINGA_SECONDS", "120"))   # Benzinga's public RSS (newest ~25, all stocks)
+TV_ON = os.environ.get("TRADINGVIEW_NEWS", "true").strip().lower() != "false"
+TV_PER_ROUND = int(os.environ.get("TV_PER_ROUND", "6"))   # TradingView per-stock news: 6 stocks per minute-round
+# (≈ every stock every 5 min with 29 stocks; unofficial endpoint of their website, so kept slow; netgate pauses it on
+# 403/429 — never worked around). Headlines older than LATE_DIGEST_HOURS at first sight no longer get their own post:
+# they go into one quiet "📚 Late news" message per hour (owner picked A + both sources, 2026-12-09).
+LATE_DIGEST_HOURS = float(os.environ.get("LATE_DIGEST_HOURS", "2"))
+DIGEST_SECONDS = 3600
+DIGEST_MAX = 15
 RECENT_HOURS = 72                 # per-stock memory of sent / skipped headlines (kept in state, survives restarts)
 RECENT_PER_TICKER = 25
 
@@ -525,6 +536,108 @@ def _usaspending_award(a, names, since):
                      "https://www.usaspending.gov/search"}]
 
 
+def _fresh_only(d, now=None):
+    """Direct feeds list days of items: keep only what could still be sent (else 'seen' grows by thousands)."""
+    now = now or datetime.now(timezone.utc)
+    return d is not None and (now - d).total_seconds() <= (NEWS_MAX_AGE_HOURS + 1) * 3600
+
+
+BZ_TICKER = re.compile(r'data-ticker="([A-Z][A-Z0-9.\-]{0,9})"')
+
+
+def benzinga_news(tickers):
+    """Benzinga's public RSS (www.benzinga.com/feed): the newest ~25 articles of ALL stocks (~4 h), with the
+    stocks each article links to (data-ticker). Matched by those tags, or by the headline."""
+    out = []
+    for it in ET.fromstring(_get("https://www.benzinga.com/feed")).iter("item"):
+        title = html.unescape((it.findtext("title") or "").strip())
+        raw = it.findtext("description") or ""
+        d = _parse_date(it.findtext("pubDate") or "")
+        if not title or JUNK.search(title) or not _fresh_only(d):
+            continue
+        tags = set(BZ_TICKER.findall(raw))
+        desc = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", raw)).split())[:400]
+        for t in tickers:
+            if t.upper() in tags:
+                if len(tags) >= ROUNDUP_SYMBOLS and not _matches(title, t):
+                    continue  # roundup of many stocks; nothing specific about this one in the headline
+            elif not _matches(title, t):
+                continue
+            out.append({"title": title, "link": (it.findtext("link") or "").strip(), "desc": desc, "date": d,
+                        "source": "Benzinga", "ticker": t})
+    return out
+
+
+TV_EXCHANGES = ("NASDAQ", "NYSE", "AMEX")
+TV_URL = "https://news-headlines.tradingview.com/v2/headlines?client=web&lang=en&symbol="
+TV_PROVIDERS = {"tradingview_analyst_updates": "TradingView analyst update", "seekingalpha": "Seeking Alpha",
+                "prnewswire": "PR Newswire", "globenewswire": "GlobeNewswire", "businesswire": "Business Wire",
+                "marketbeat": "MarketBeat", "the_block": "The Block", "rtt": "RTTNews"}
+_tv_sym = {}    # ticker -> "NYSE:ORCL", or (None, retry-after time) when no exchange had news
+
+
+def _tv_items(sym):
+    j = json.loads(_get(TV_URL + urllib.parse.quote(sym)))
+    return j.get("items", []) if isinstance(j, dict) else []
+
+
+def tradingview_news(ticker, now=None):
+    """TradingView's per-stock news list (Benzinga, Zacks, Seeking Alpha, press releases, analyst up/downgrades),
+    each with its own publish time. Needs the exchange: tried NASDAQ / NYSE / AMEX once, then remembered."""
+    now = now or datetime.now(timezone.utc)
+    sym = _tv_sym.get(ticker)
+    if isinstance(sym, tuple):
+        if now.timestamp() < sym[1]:
+            return []
+        sym = None
+    items = None
+    if sym:
+        items = _tv_items(sym)
+    else:
+        for ex in TV_EXCHANGES:
+            items = _tv_items(f"{ex}:{ticker}")
+            if items:
+                sym = _tv_sym[ticker] = f"{ex}:{ticker}"
+                break
+        if not items:
+            _tv_sym[ticker] = (None, now.timestamp() + 86400)   # not a US listing / no news: look again tomorrow
+            return []
+    out = []
+    for x in items:
+        title = html.unescape(str(x.get("title") or "").strip())
+        try:
+            d = datetime.fromtimestamp(float(x["published"]), timezone.utc)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not title or JUNK.search(title) or not _fresh_only(d, now):
+            continue
+        rel = [r.get("symbol", "") for r in x.get("relatedSymbols") or [] if isinstance(r, dict)]
+        if sym not in rel or (len(rel) >= ROUNDUP_SYMBOLS and not _matches(title, ticker)):
+            continue  # about another stock, or a roundup with nothing specific about this one in the headline
+        prov = str(x.get("provider") or "")
+        source = TV_PROVIDERS.get(prov) or prov.replace("_", " ").title() or "TradingView"
+        path = str(x.get("storyPath") or "")
+        out.append({"title": title, "link": "https://www.tradingview.com" + path if path.startswith("/") else "",
+                    "desc": "", "date": d, "source": source})
+    return out
+
+
+def late_digest(items, now=None):
+    """One quiet message listing headlines that reached us LATE_DIGEST_HOURS+ after publishing."""
+    now = now or time.time()
+    lines = [f"⏰📚 <b>Late news</b> — the news sites listed these {LATE_DIGEST_HOURS:.0f}h+ after publishing; "
+             "the market most likely knows already"]
+    for x in items[:DIGEST_MAX]:
+        age = (now - x["pub"]) / 3600
+        when = f"{age:.0f}h old" if age < 48 else f"{age / 24:.0f} days old"
+        link = f' · <a href="{html.escape(x["link"])}">Read</a>' if x.get("link") else ""
+        lines.append(f"• <b>${html.escape(x['tk'])}</b> {html.escape(x['title'][:140])} · "
+                     f"<i>{html.escape(x['src'])}</i> · {when}{link}")
+    if len(items) > DIGEST_MAX:
+        lines.append(f"+{len(items) - DIGEST_MAX} more")
+    return "\n".join(lines)
+
+
 def yahoo_news(ticker):
     url = "https://feeds.finance.yahoo.com/rss/2.0/headline?" + urllib.parse.urlencode(
         {"s": ticker, "region": "US", "lang": "en-US"})
@@ -868,9 +981,11 @@ class NewsWatcher:
         self.last_usaspending = 0.0
         self.last_calendar = 0.0
         self.last_sa = 0.0
+        self.last_bz = float("-inf")
+        self.tv_turn = 0
 
     def sources_label(self):
-        s = ["Google News", "Yahoo Finance", "FDA"]
+        s = ["Google News", "Yahoo Finance", "Benzinga"] + (["TradingView news"] if TV_ON else []) + ["FDA"]
         s.append("SEC EDGAR + insider trades" if SEC_CONTACT else "SEC EDGAR off (no SEC_CONTACT)")
         s.append(f"contract wins (🏛️, 🚨 from {impact.money(CONTRACT_MIN)})" +
                  (" + USAspending.gov federal awards" if USASPENDING_ON else ""))
@@ -984,9 +1099,15 @@ class NewsWatcher:
         do_ir = mono - getattr(self, "last_ir", float("-inf")) >= IR_SECONDS
         if do_ir:
             self.last_ir = mono
+        tv_targets = set()
+        if not fast and TV_ON and self.tickers:
+            n = len(self.tickers)
+            tv_targets = {self.tickers[(self.tv_turn + i) % n] for i in range(min(TV_PER_ROUND, n))}
+            self.tv_turn = (self.tv_turn + TV_PER_ROUND) % n
         for t in ([] if fast else self.tickers):
             srcs = ([("Google", google_news)] if t in g_targets else []) + [("Yahoo", yahoo_news)] \
-                + ([("SeekingAlpha", seekingalpha_news)] if do_sa else [])
+                + ([("SeekingAlpha", seekingalpha_news)] if do_sa else []) \
+                + ([("TradingView", tradingview_news)] if t in tv_targets else [])
             if t in watchlist.IR_FEEDS and (do_ir or ir_hot(state, t)):
                 srcs.append(("Company site", ir_news))
             if do_contracts:
@@ -1019,6 +1140,11 @@ class NewsWatcher:
             res, silent = run("PRNewswire", prnewswire_news, self.tickers)
             for it in res:
                 consider(_hash(it["ticker"] + "|" + _norm(it["title"])), {**it, "kind": "news"}, silent)
+            if mono - self.last_bz >= BENZINGA_SECONDS:
+                self.last_bz = mono
+                res, silent = run("Benzinga", benzinga_news, self.tickers)
+                for it in res:
+                    consider(_hash(it["ticker"] + "|" + _norm(it["title"])), {**it, "kind": "news"}, silent)
 
         if stale:
             log.info("News: %d stale headline(s) skipped (published > %.0fh before first seen)", stale, NEWS_MAX_AGE_HOURS)
@@ -1046,7 +1172,22 @@ class NewsWatcher:
                 it["sources"] = [it["source"]]
             if it["kind"] == "news" and it["ticker"] in IMPORTANT_ONLY and not IMPORTANT.search(it["title"]):
                 continue
+            d = it.get("date")
+            if (it["kind"] == "news" and d and it.get("source") != "FDA.gov" and it.get("contract") is None
+                    and (now - d).total_seconds() >= LATE_DIGEST_HOURS * 3600):
+                ns.setdefault("late", []).append({"tk": it["ticker"], "title": it["title"], "src": it["source"],
+                                                  "link": it.get("link", ""), "pub": int(d.timestamp())})
+                _recent_add(ns, it["ticker"], it["title"], d.timestamp())   # a later copy is then a repeat
+                self.recent_titles.append((it["ticker"], it["words"]))
+                changed = True
+                continue
             self.queue.append(it)
+        late = ns.get("late") or []
+        if late and not fast and now.timestamp() - ns.get("late_t", 0) >= DIGEST_SECONDS:
+            if self.send(late_digest(late, now.timestamp())):
+                log.info("News: late-news digest sent (%d)", len(late))
+                ns["late"], ns["late_t"] = [], int(now.timestamp())
+                changed = True
 
         batch = self.queue[:MAX_SENDS_PER_POLL]
         for it in batch:

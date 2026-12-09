@@ -27,6 +27,8 @@ log = logging.getLogger("bot")
 HOSTS = {
     "news.google.com": ("Google News", 1800, 6 * 3600, True),
     "www.fda.gov": ("FDA.gov", 3600, 12 * 3600, False),
+    "www.benzinga.com": ("Benzinga RSS", 1800, 6 * 3600, False),
+    "news-headlines.tradingview.com": ("TradingView news", 3600, 24 * 3600, False),   # unofficial: back off long
 }
 BLOCK_CODES = (403, 429)
 NOTICE_AFTER = 3600   # tell Telegram only when a block lasts 1h+ (a single short 429 is not news)
