@@ -39,7 +39,8 @@ class Sync(unittest.TestCase):
             if isinstance(a, Exception):
                 raise a
             return a
-        return t212.Sync(lambda m, s: self.sent.append((m, s)), self.file, fetch=fetch, today=lambda: date(2026, 12, 9))
+        return t212.Sync(lambda m, s: self.sent.append((m, s)), self.file, fetch=fetch, today=lambda: date(2026, 12, 9),
+                         names=lambda: {"HYAC4_US_EQ": "RMIX"})
 
     def read(self):
         with open(self.file) as f:
@@ -48,6 +49,12 @@ class Sync(unittest.TestCase):
     def test_symbols(self):
         self.assertEqual(t212.symbol("DXYZ_US_EQ"), "DXYZ")
         self.assertIsNone(t212.symbol("VODl_EQ"))
+        self.assertEqual(t212.symbol("HYAC4_US_EQ", {"HYAC4_US_EQ": "RMIX"}), "RMIX")
+
+    def test_old_spac_code_becomes_real_symbol(self):
+        s = self.sync([[{"ticker": "HYAC4_US_EQ", "quantity": 5, "averagePrice": 7.15}]])
+        s.check(now=1e9)
+        self.assertIn("RMIX", [p["t"] for p in self.read()["positions"]])
 
     def test_changes_written_and_sent_quietly(self):
         s = self.sync([[row("AAA", 14, 10), row("NEW", 5, 7.15, "2026-12-04T15:00:00.000+02:00")]])
