@@ -348,6 +348,32 @@ def horizon_lines(n, price, sigma=None):
     return out
 
 
+def _lean_key(key):
+    """Owner 2026-12-09 (TMS): "leans UP" next to "middle −1.3%, rose 49%" and 🔭 "coin flip" contradicted itself.
+    The label follows the typical case: UP only when most past clusters rose and the middle result is positive."""
+    up, med, avg, vs, cnt = HIST[key]
+    skewed = avg >= 8 and avg >= 3 * max(med, 1)
+    if vs >= 1.5 and up >= 55 and med > 0:
+        return "up"
+    if vs >= 1.5 and skewed:
+        return "lottery"
+    if vs >= 1.5:
+        return "flip"
+    return "none" if vs > -1.5 else "lag"
+
+
+# Short form for the 🧪 practice trade lines (owner 2026-12-09: SRTS post said "coin flip", the buy said "Expected UP").
+LEAN_SHORT = {"up": "🔮 leans UP, slightly", "lottery": "🔮 coin flip, lottery-like", "flip": "🔮 about a coin flip",
+              "none": "🔮 no real edge", "lag": "🔮 tends to lag"}
+
+
+def lean_short(n, price):
+    """Same verdict as the post's 🔮 line, in a few words ('' without a price)."""
+    if not price:
+        return ""
+    return LEAN_SHORT[_lean_key(("3" if n >= 3 else "2", "lt5" if price < 5 else "ge5"))]
+
+
 def expectation(n, price, today=None):
     """'🔮 Expected …' line from past clusters of the same kind (insiders 2 / 3+, price under / over $5), or ''."""
     if not price:
@@ -356,18 +382,11 @@ def expectation(n, price, today=None):
     up, med, avg, vs, cnt = HIST[key]
     until = ((today or datetime.now(timezone.utc)) + timedelta(days=HOLD_DAYS)).strftime("%b %d")
     skewed = avg >= 8 and avg >= 3 * max(med, 1)      # the average is made by a few huge winners
-    # Owner 2026-12-09 (TMS): "leans UP" next to "middle −1.3%, rose 49%" and 🔭 "coin flip" contradicted itself.
-    # The label now follows the typical case: UP only when most past clusters rose and the middle result is positive.
-    if vs >= 1.5 and up >= 55 and med > 0:
-        verdict = "📈 <b>leans UP</b>, slightly" + (" (a few big winners lift the average)" if skewed else "")
-    elif vs >= 1.5 and skewed:
-        verdict = "↔️ <b>coin flip, lottery-like</b>: about half fall, a few big winners lift the average"
-    elif vs >= 1.5:
-        verdict = "↔️ <b>about a coin flip</b>, slightly better than small caps on average"
-    elif vs > -1.5:
-        verdict = "↔️ <b>no real edge</b> over small caps"
-    else:
-        verdict = "📉 <b>tends to lag</b> small caps"
+    verdict = {"up": "📈 <b>leans UP</b>, slightly" + (" (a few big winners lift the average)" if skewed else ""),
+               "lottery": "↔️ <b>coin flip, lottery-like</b>: about half fall, a few big winners lift the average",
+               "flip": "↔️ <b>about a coin flip</b>, slightly better than small caps on average",
+               "none": "↔️ <b>no real edge</b> over small caps",
+               "lag": "📉 <b>tends to lag</b> small caps"}[_lean_key(key)]
     kind = f"{'3+' if key[0] == '3' else '2'} insiders, stock {'under' if key[1] == 'lt5' else 'over'} $5"
     return (f"🔮 Expected until ~{until}: {verdict} — past clusters like this ({kind}, {cnt:,} cases) rose in {up}% · "
             f"middle result {med:+.1f}% · average {avg:+.1f}% · vs small caps {vs:+.1f}%")
@@ -481,7 +500,8 @@ def _score(state, tk, conf, text, price, n=None):
         return
     try:
         import learn
-        learn.record(state, "insider", tk, "up", conf, "rules", text, price, extra={"n": n} if n else None)
+        extra = {"n": n, "lean": lean_short(n, price)} if n else None
+        learn.record(state, "insider", tk, "up", conf, "rules", text, price, extra=extra)
     except Exception as e:
         log.warning("Insider learning record failed: %s", type(e).__name__)
 

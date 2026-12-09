@@ -1,4 +1,4 @@
-"""Server watchdog, run by GitHub Actions every 30 minutes (.github/workflows/watchdog.yml).
+"""Server watchdog, run by GitHub Actions (.github/workflows/watchdog.yml): one run watches ~5.5 h, then starts the next.
 
 The bot on the server writes "... OK at <time>" into the Telegram bot's description every 10 minutes
 (extras.Heartbeat). If that time is too old, the server (or the bot on it) has stopped: warn in Telegram.
@@ -53,17 +53,55 @@ def api(token, method, params=None):
 
 
 
+# 2026-12-09: GitHub's timer got worse — runs 9–12 h apart (Dec 4–9). So one run now STAYS for LOOP_SECONDS,
+# checking every CHECK_EVERY, and the workflow then starts the next run itself (workflow_dispatch). The timer only
+# restarts the chain if it breaks. While the heartbeat is stale it warns at once, then every REPEAT (not every check).
+LOOP_SECONDS = int(5.5 * 3600)   # job timeout is 6 h
+CHECK_EVERY = 10 * 60
+REPEAT = 2 * 3600
+
+
+def check(token, chat, last_warn=None, now=None):
+    """One heartbeat check. Returns the time of the last warning (None once the heartbeat is fresh again)."""
+    now = time.time() if now is None else now
+    desc = (api(token, "getMyDescription") or {}).get("description", "")
+    ts = extras._parse_ts(desc)
+    age = None if ts is None else now - ts
+    print("heartbeat age:", "unknown" if age is None else f"{int(age // 60)} min", flush=True)
+    if not should_alert(age):
+        return None
+    if last_warn is not None and now - last_warn < REPEAT:
+        return last_warn
+    api(token, "sendMessage", {"chat_id": chat, "text": message(age), "parse_mode": "HTML"})
+    print("warning sent", flush=True)
+    return now
+
+
+def loop(token, chat, seconds=LOOP_SECONDS, every=CHECK_EVERY, clock=time.time, sleep=time.sleep):
+    """Check every `every` seconds for `seconds`; a failed check (Telegram down) is retried at the next one."""
+    end, last_warn, fails = clock() + seconds, None, 0
+    while True:
+        try:
+            last_warn = check(token, chat, last_warn, clock())
+            fails = 0
+        except Exception as e:        # one bad answer must not end the watch; 3 in a row = red run
+            fails += 1
+            print("check failed:", type(e).__name__, flush=True)
+            if fails >= 3:
+                raise
+        if clock() + every > end:
+            return
+        sleep(every)
+
+
 def main():
     token, chat = os.environ.get("TELEGRAM_BOT_TOKEN", ""), os.environ.get("TELEGRAM_CHAT_ID", "")
     if not token or not chat:
         sys.exit("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set")
-    desc = (api(token, "getMyDescription") or {}).get("description", "")
-    ts = extras._parse_ts(desc)
-    age = None if ts is None else time.time() - ts
-    print("heartbeat age:", "unknown" if age is None else f"{int(age // 60)} min")
-    if should_alert(age):
-        api(token, "sendMessage", {"chat_id": chat, "text": message(age), "parse_mode": "HTML"})
-        print("warning sent")
+    if "--loop" in sys.argv:
+        loop(token, chat)
+    else:
+        check(token, chat)
 
 
 if __name__ == "__main__":

@@ -256,6 +256,10 @@ def _ny(ts):
     return datetime.fromtimestamp(ts, NY)
 
 
+def _lean(d):
+    return {"lean": d["lean"]} if d.get("lean") else {}
+
+
 def _log(pf, now, **e):
     pf["log"].append({"t": int(now), **e})
     pf["log"] = pf["log"][-80:]
@@ -366,9 +370,11 @@ def on_signal(st, sig, now=None):
                     and pf["cash"] >= size - 1e-9):
                 pf["cash"] -= size  # reserved until the order fills
                 pf["pending"][tk] = {"t": int(now), "src": sig["src"], "c": sig["c"], "alert_p": sig.get("p0"), "eur": size}
+                if sig.get("lean"):
+                    pf["pending"][tk]["lean"] = sig["lean"]   # insider: the post's own 🔮 words, not CONF
                 if add:
                     pf["pending"][tk]["topup"] = round(add, 2)   # taken back if the order is cancelled
-                _log(pf, now, a="order", tk=tk, src=sig["src"], c=sig["c"], eur=size)
+                _log(pf, now, a="order", tk=tk, src=sig["src"], c=sig["c"], eur=size, **_lean(sig))
             elif (key in MOOD_GATED and not rule(sig) and PORTFOLIOS[MOOD_GATED[key]][1](sig)
                   and tk not in pf["open"] and tk not in pf["pending"]):
                 _log(pf, now, a="skip", tk=tk, why="market mood defensive")
@@ -399,7 +405,7 @@ def step(st, now, data, data_ext=None):
                 pf["open"][tk] = {"p0": fill, "eur": size * (1 - FEE), "cost": size, "t": int(b[0]), "day": b[3],
                                   "src": o["src"], "c": o["c"]}
                 _log(pf, now, a="buy", tk=tk, p=fill, at=int(b[0]), src=o["src"], c=o["c"], eur=size,
-                     late=_late(o["t"], b[0]))
+                     late=_late(o["t"], b[0]), **_lean(o))
             elif now - o["t"] > 7 * 86400:
                 pf["pending"].pop(tk)
                 _refund(pf, o, now, tk)
@@ -513,15 +519,20 @@ def _late_text(late):
     return ""
 
 
+def _conf(e):
+    """Confidence words; insider trades show the post's own 🔮 verdict (older entries: CONF)."""
+    return html.escape(e.get("lean") or CONF.get(e["c"], e["c"]))
+
+
 def _line(e, names):
     tk = html.escape(e["tk"])
     if e["a"] == "order":
-        return (f"⏳ BUY order <b>${tk}</b> €{e.get('eur', SIZE_EUR):.0f} — {SRC.get(e['src'], e['src'])}, {CONF.get(e['c'], e['c'])}; "
+        return (f"⏳ BUY order <b>${tk}</b> €{e.get('eur', SIZE_EUR):.0f} — {SRC.get(e['src'], e['src'])}, {_conf(e)}; "
                 f"fills at the next real market price (if the market is closed: the next opening price) {names}")
     if e["a"] == "buy":
         return (f"🟢 Bought <b>${tk}</b> €{e.get('eur', SIZE_EUR):.0f} at {e['p']:,.4g}{_when(e)}"
                 f"{_late_text(e.get('late'))} ({SRC.get(e['src'], e['src'])}, "
-                f"{CONF.get(e['c'], e['c'])}) {names}")
+                f"{_conf(e)}) {names}")
     if e["a"] == "skip":
         return f"⏭️ Skipped <b>${tk}</b> ({html.escape(e['why'])}) {names}"
     if e["a"] == "void":
