@@ -83,7 +83,7 @@ class Watch(unittest.TestCase):
     def run_once(self, w, state):
         with mock.patch.object(whatif, "gather", lambda *a: [dict(whatif.position_facts(
                 {"t": "ZNTX", "qty": 100, "cost_usd": 1200}, ROWS), ticker="ZNTX")]), \
-                mock.patch.object(whatif, "ask", lambda facts, covered: [PICK]):
+                mock.patch.object(whatif, "ask", lambda facts, covered, sold=(): ([PICK], [])):
             self.assertTrue(w.check(state))
             w.thread.join(5)
             return w.check(state)
@@ -119,8 +119,33 @@ class Watch(unittest.TestCase):
             {"items": [PICK, dict(PICK, ticker="NOPE")]}))])
         with mock.patch.object(whatif.impact, "call", lambda c, k, kw: resp), \
                 mock.patch.object(whatif, "_client", object()):
-            out = whatif.ask([{"ticker": "ZNTX", "value_usd": 900}], [])
+            out, sold = whatif.ask([{"ticker": "ZNTX", "value_usd": 900}], [])
         self.assertEqual([p["ticker"] for p in out], ["ZNTX"])
+        self.assertEqual(sold, [])
+
+    def test_all_holdings_biggest_first_and_sold_section(self):
+        seen = {}
+        resp = mock.Mock(stop_reason="end_turn", content=[mock.Mock(type="text", text=json.dumps(
+            {"items": [PICK, dict(PICK, ticker="BIG")],
+             "sold": [{"ticker": "OLD", "since": "Fell after a weak trial", "radar_if": "New data in spring",
+                       "glad_if": "Cash runs out"}, {"ticker": "NOPE", "since": "x", "radar_if": "x", "glad_if": "x"}]}))])
+
+        def call(c, k, kw):
+            seen.update(kw)
+            return resp
+        facts = [dict(whatif.position_facts({"t": "ZNTX", "qty": 1}, ROWS), ticker="ZNTX"),
+                 dict(whatif.position_facts({"t": "BIG", "qty": 1000}, ROWS), ticker="BIG")]
+        sold = [{"ticker": "OLD", "since_sale_pct": -12.5}]
+        with mock.patch.object(whatif.impact, "call", call), mock.patch.object(whatif, "_client", object()):
+            out, notes = whatif.ask(facts, [], n=None, sold=sold)
+        self.assertEqual([p["ticker"] for p in out], ["BIG", "ZNTX"])
+        self.assertEqual([r["ticker"] for r in notes], ["OLD"])
+        self.assertIn("EVERY holding", seen["system"])
+        text = whatif.message(out, facts, date(2026, 12, 9), notes, sold)
+        self.assertIn("👀 <b>Sold recently</b>", text)
+        self.assertIn("<b>$OLD</b> · −12.5% since you sold", text)
+        self.assertIn("🔎 Worth a fresh look if: New data in spring", text)
+        self.assertNotIn("buy back", text.replace("not a call to buy back", ""))
 
 
 if __name__ == "__main__":
