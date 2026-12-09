@@ -225,6 +225,17 @@ def _held_tickers():
 
 HELD = _held_tickers() if HOLD_CHAT else set()
 HOLD_ONLY = sorted(HELD - set(TICKERS))
+
+
+def _after_sync(changed, am_watch=None):
+    """🔄 Trading 212 changed the holdings: refresh the held lists (★ in 🔭, held-only price alerts → 💼)."""
+    global HELD, HOLD_ONLY
+    if changed:
+        HELD = _held_tickers() if HOLD_CHAT else set()
+        HOLD_ONLY = sorted(HELD - set(TICKERS))
+        if am_watch is not None:
+            am_watch.held = set(HELD)
+    return False      # the sync writes its own file; the bot state is unchanged
 TG_LIMIT = 3900  # Telegram max is 4096 chars; leave room for the header
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
@@ -1136,10 +1147,17 @@ def main():
             pass
     preds = (predict.PredictionWatch(lambda text, silent: send_telegram(text, silent, PAPER_CHAT_ID or None))
              if predict and HEARTBEAT_ROLE != "phone" and predict.PredictionWatch.enabled() else None)
-    # 💼 real holdings (private file on the server): its own chat if set, else the 🧪 channel
-    hold_chat = os.environ.get("HOLDINGS_CHAT_ID", "").strip() or PAPER_CHAT_ID or None
-    hold = (holdings.HoldingsWatch(lambda text, silent: send_telegram(text, silent, hold_chat))
-            if holdings and HEARTBEAT_ROLE != "phone" and holdings.HoldingsWatch.enabled() else None)
+    # 💼 real holdings (private file on the server): ONLY the My positions channel. Owner 2026-12-09: "make sure that
+    # portfolio information is used only in my positions telegram channel" — no fallback to the 🧪 channel any more;
+    # without HOLDINGS_CHAT_ID nothing about the portfolio is sent at all.
+    hold = (holdings.HoldingsWatch(lambda text, silent: send_telegram(text, silent, HOLD_CHAT))
+            if holdings and HOLD_CHAT and HEARTBEAT_ROLE != "phone" and holdings.HoldingsWatch.enabled() else None)
+    try:
+        import t212
+    except ImportError:
+        t212 = None
+    t212_sync = (t212.Sync(lambda text, silent: send_telegram(text, silent, HOLD_CHAT), holdings.path())
+                 if t212 and holdings and HOLD_CHAT and HEARTBEAT_ROLE != "phone" and t212.enabled() else None)
     try:
         import marketodds
         mkt_odds = (marketodds.MarketOdds(lambda text, silent: send_telegram(text, silent, PAPER_CHAT_ID or None), TICKERS)
@@ -1229,6 +1247,8 @@ def main():
             checks.append(("Forecast scoring", preds.check))
         if mkt_odds:
             checks.append(("Market odds", mkt_odds.check))
+        if t212_sync:
+            checks.append(("Trading 212 sync", lambda st: _after_sync(t212_sync.check(), am_watch)))
         if hold:
             checks.append(("Holdings", hold.check))
         if act_watch:

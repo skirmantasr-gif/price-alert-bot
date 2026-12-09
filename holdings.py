@@ -138,7 +138,7 @@ class HoldingsWatch:
                 continue
             if not rows:
                 continue
-            top, src = top_of(p, rows, h.get("as_of", "0000"))
+            top, src = top_of(p, rows, max(h.get("as_of", "0000"), p.get("since") or "0000"))
             if not top:
                 continue
             last = rows[-1][1]
