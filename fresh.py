@@ -31,8 +31,11 @@ RULES = {
     "Yahoo prices": {"min_bad": 3, "ratio": 0.5, "fix": "price alerts may be late or missing"},
     # ⏳ EMPTY answers (owner 2026-12-09 "4."): Yahoo's market value came back empty for every stock Dec 3–8 —
     # no error, no old data, just nothing — and 🧬 / 💧 quietly dropped or mislabelled stocks for 5 days.
+    # Yahoo's value has stayed empty since Dec 3 and Nasdaq covers US stocks, so this one is ☀️-only
+    # (owner 2026-12-10 "ok"): no separate ⏳⚠️ ping that would repeat a known, harmless outage.
     "Yahoo market value": {"min_bad": 5, "ratio": 0.8, "word": "empty answers", "head": "returning NOTHING",
-                           "fix": "the Nasdaq backup fills in US stocks; non-US stocks have no size"},
+                           "daily_only": True,
+                           "fix": "Nasdaq backup fills in US stocks; non-US stocks have no size"},
     "Market value": {"min_bad": 5, "ratio": 0.5, "word": "no value from Yahoo or Nasdaq",
                      "head": "returning NOTHING",
                      "fix": "🧬 trial results / 💧 dilution / 👥 size filters skip or mislabel those stocks"},
@@ -150,6 +153,9 @@ class FreshWatch:
             if not r:
                 continue
             why = stale(state, src, n)
+            if rule.get("daily_only"):
+                r["alerted"] = False          # ☀️ line only
+                continue
             if why and not r.get("alerted"):
                 r["alerted"] = True
                 changed = True
@@ -175,4 +181,6 @@ def line(state):
     bad_ = [(s, w) for s, w in bad_ if w]
     if not bad_:
         return "⏳ Data fresh: " + ", ".join(srcs)
-    return "⏳⚠️ <b>Old data</b>: " + " · ".join(f"{html.escape(s)} — {w}" for s, w in bad_)
+    return "⏳⚠️ <b>Old data</b>: " + " · ".join(
+        f"{html.escape(s)} — {w}" + (f" ({html.escape(RULES[s]['fix'])})" if RULES[s].get("daily_only") else "")
+        for s, w in bad_)
