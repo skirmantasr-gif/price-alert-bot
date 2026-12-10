@@ -164,9 +164,21 @@ def market_cap(sym):
             _CAPS[sym] = float(vals[-1]["reportedValue"]["raw"]) if vals else None
         except Exception:
             _CAPS[sym] = None
+        yahoo = _CAPS[sym]
         if _CAPS[sym] is None:
             _CAPS[sym] = nasdaq_cap(sym)
+        _fresh_cap(sym, yahoo, _CAPS[sym])
     return _CAPS[sym]
+
+
+def _fresh_cap(sym, yahoo, final):
+    """⏳ report empty market values (Yahoo itself, and after the Nasdaq backup)."""
+    try:
+        import fresh
+        fresh.got("Yahoo market value", sym, yahoo)
+        fresh.got("Market value", sym, final)
+    except Exception:
+        pass
 
 
 NASDAQ_SUMMARY = "https://api.nasdaq.com/api/quote/{}/summary?assetclass=stocks"

@@ -153,14 +153,24 @@ def market_cap(sym):
             for r in d["timeseries"]["result"]:
                 v = [x["reportedValue"]["raw"] for x in (r.get("trailingMarketCap") or []) if x]
                 if v:
+                    _fresh_cap(sym, v[-1], v[-1])
                     return v[-1]
         except Exception:
             pass
         v = _nasdaq_cap(sym)
+        _fresh_cap(sym, None, v)
         if v is None:
             raise ValueError("no market value")     # retried in 10 minutes, not cached for 12 h
         return v
     return _cached("mcap:" + sym, 12 * 3600, f)
+
+
+def _fresh_cap(sym, yahoo, final):
+    try:
+        import movers
+        movers._fresh_cap(sym, yahoo, final)
+    except Exception:
+        pass
 
 
 def _nasdaq_cap(sym):

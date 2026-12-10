@@ -5,6 +5,7 @@ Sources report what they see from deep inside the code (no state needed there):
     fresh.ok("CBOE options", sym)                     data was current
     fresh.bad("CBOE options", sym, "2026-11-23 15:31") data was old
     fresh.beat("News feeds")                          something fresh arrived (for sources judged by silence)
+    fresh.got("Market value", sym, cap)               ok() if cap else bad(..., "empty")
     fresh.bad("SEC filings", sym, "HTTPError")        a fetch failed (ok() after a success)
 FreshWatch.check(state) merges that into state["_fresh"] and sends ONE ⚠️ when a source goes stale and ✅ when it
 recovers; line(state) is the ☀️ daily-check line. Rules per source in RULES:
@@ -28,6 +29,13 @@ RULES = {
     "CBOE options": {"min_bad": 3, "ratio": 0.0, "fix": "📼 snapshots, 📈 market odds and 🎲 options posts pause for "
                                                         "those stocks (old numbers are thrown away)"},
     "Yahoo prices": {"min_bad": 3, "ratio": 0.5, "fix": "price alerts may be late or missing"},
+    # ⏳ EMPTY answers (owner 2026-12-09 "4."): Yahoo's market value came back empty for every stock Dec 3–8 —
+    # no error, no old data, just nothing — and 🧬 / 💧 quietly dropped or mislabelled stocks for 5 days.
+    "Yahoo market value": {"min_bad": 5, "ratio": 0.8, "word": "empty answers", "head": "returning NOTHING",
+                           "fix": "the Nasdaq backup fills in US stocks; non-US stocks have no size"},
+    "Market value": {"min_bad": 5, "ratio": 0.5, "word": "no value from Yahoo or Nasdaq",
+                     "head": "returning NOTHING",
+                     "fix": "🧬 trial results / 💧 dilution / 👥 size filters skip or mislabel those stocks"},
     "News feeds": {"silent_h": 24, "fix": "news / FDA headlines may be missing"},
     # SEC filings come at random times, so judge the fetches, not the news (owner 2026-11-27 "3.")
     "SEC filings": {"min_bad": 3, "ratio": 0.5, "silent_ok_h": 24, "word": "failed lookups", "head": "FAILING",
@@ -52,6 +60,11 @@ def bad(source, sym, detail=""):
     with _lock:
         _pending.append((source, "bad", sym, str(detail)[:40], _now()))
         del _pending[:-5000]
+
+
+def got(source, sym, value):
+    """ok() when a source returned something, bad(..., 'empty') when it returned nothing."""
+    ok(source, sym) if value else bad(source, sym, "empty")
 
 
 def beat(source):
