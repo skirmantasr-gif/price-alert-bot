@@ -87,23 +87,23 @@ class FastCandidates(unittest.TestCase):
 
 class EarlySignals(unittest.TestCase):
     def test_new_takeover_headline_starts_alpaca_only_scan(self):
-        bo = {"sig_init": True, "alp_init": True, "sigseen": {}, "report_day": "2099-01-01", "study_v": buyout.STUDY_V}
+        bo = {"sig_init": True, "alp_init": True, "lotto_seeded": "2026-12-18", "sigseen": {}, "report_day": "2099-01-01", "study_v": buyout.STUDY_V}
         w, _, p = watch([item(6, "Zentrox explores strategic alternatives", ["ZNTX"])])
         w.last_sig = buyout.time.monotonic()             # the hourly scan just ran
         started = []
         with p, mock.patch.object(buyout, "SIGNALS_ON", True), \
-                mock.patch.object(buyout.BuyoutWatch, "_start_signals", lambda self, bo, google_too: started.append(google_too)):
+                mock.patch.object(buyout.BuyoutWatch, "_start_signals", lambda self, bo, google_too, seed=False: started.append(google_too)):
             w.check({"_bo": bo})
         self.assertEqual(started, [False])
 
     def test_nothing_new_no_scan(self):
-        bo = {"sig_init": True, "alp_init": True, "report_day": "2099-01-01", "study_v": buyout.STUDY_V,
+        bo = {"sig_init": True, "alp_init": True, "lotto_seeded": "2026-12-18", "report_day": "2099-01-01", "study_v": buyout.STUDY_V,
               "sigseen": {buyout._hash("sig:zentrox explores strategic alternatives"): "2026-11-20"}}
         w, _, p = watch([item(6, "Zentrox explores strategic alternatives", ["ZNTX"])])
         w.last_sig = buyout.time.monotonic()
         started = []
         with p, mock.patch.object(buyout, "SIGNALS_ON", True), \
-                mock.patch.object(buyout.BuyoutWatch, "_start_signals", lambda self, bo, google_too: started.append(google_too)):
+                mock.patch.object(buyout.BuyoutWatch, "_start_signals", lambda self, bo, google_too, seed=False: started.append(google_too)):
             w.check({"_bo": bo})
         self.assertEqual(started, [])
 
