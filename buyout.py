@@ -1067,8 +1067,7 @@ class BuyoutWatch:
                 self.send(f"🎰 <b>${x['t']}</b> added to the strategic-review watch (value ~{_m(x['cap'])})\n"
                           f"{html.escape(x['title'])}\n"
                           f"I'll ping only if it trades {LOTTO_VOL_X:.0f}× normal volume or rises "
-                          f"{LOTTO_2D_PCT * 100:.0f}%+ in 2 days.\n<i>Lottery ticket: most such tiny companies drift lower "
-                          f"or sell lots of new shares. Not advice.</i>", True)
+                          f"{LOTTO_2D_PCT * 100:.0f}%+ in 2 days.", True)
         cut = (datetime.now(timezone.utc) - timedelta(days=LOTTO_KEEP_DAYS)).strftime("%Y-%m-%d")
         for k in [k for k, v in lw.items() if v["since"] < cut]:
             del lw[k]
@@ -1514,11 +1513,7 @@ class BuyoutWatch:
                       f"Price ${px:,.2f} · ~${_m(usd)} traded today"
                       + (f" · value ~{_m(c['cap'])} when added" if c.get("cap") else "") + "\n"
                       f"On the list since {c['since']}: {html.escape(c['title'][:160])}\n"
-                      + ("\n".join(rel) + "\n" if rel else
-                         "No news found — could be a leak before a deal (JUNS Dec 2026: +39% in 2 days, then +186% on a "
-                         "reverse merger) or plain noise.\n")
-                      + "<i>Lottery ticket: tiny company, thin trading, can halve in a day (JUNS −48% on Dec 8). "
-                        "Practice portfolio 🎰 only. Not advice.</i>", True)
+                      + ("\n".join(rel) if rel else "No news found."), True)
             sent = True
             try:
                 import learn
