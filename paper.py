@@ -120,16 +120,19 @@ PORTFOLIOS = {
              and s.get("mood") != "defensive"),
     "ext": ("⏰ Extended hours", lambda s: s["d"] == "up" and s["c"] in ("medium", "high") and s["src"] not in NO_BUY_SRC),
     "insider": ("👥 Insider clusters", lambda s: s["d"] == "up" and s["src"] == "insider" and not insider_no_edge(s)),
+    # 🎰 owner 2026-12-18 (after JUNS): tiny strategic-review stocks that suddenly move; €10 each, held 20 days
+    "lotto": ("🎰 Strategic-review watch", lambda s: s["d"] == "up" and s["src"] == "lotto"),
 }
-ONLY = {"insider": "insider"}  # source traded by ONE portfolio only (never reaches the other rules)
+ONLY = {"insider": "insider", "lotto": "lotto"}  # source traded by ONE portfolio only (never reaches the other rules)
 # Per-portfolio exits (default: the module constants). trail None = no profit lock; days = sell after N days.
 # 👥 owner 2026-11-20 after the 4-year backtest (3,276 clusters, studies/insider_backtest_report_2026-11-20.txt):
 # with -15% / +30% the trades did 0.7% WORSE than small caps; the same signals simply held 90 days did 2.0%
 # better (the stop sold 858 trades, often just before they recovered) -> no stop, no target, sold after 90 days.
-EXITS = {"insider": {"stop": None, "take": None, "trail": None, "days": 90}}
+EXITS = {"insider": {"stop": None, "take": None, "trail": None, "days": 90},
+         "lotto": {"stop": None, "take": None, "trail": None, "days": 20}}
 # 👥 owner 2026-11-20: "€10 per cluster" — every new cluster is bought, no 10-position cap; when the cash is used up,
 # €10 of fresh play money is added ("topped up") so the test keeps growing. Returns are measured on €100 + top-ups.
-TOPUP = {"insider": 10.0}
+TOPUP = {"insider": 10.0, "lotto": 10.0}
 
 
 def base(pf):
@@ -162,7 +165,7 @@ EXT = {"ext"}       # portfolios that trade on pre-market / after-hours prices t
 EXT_SLIP_X = 2.0    # spread multiplier for fills outside regular hours  # a portfolio added later starts as an exact copy of this one (fair comparison)
 MOOD_GATED = {"calm": "likely"}  # buys skipped only because of the mood are logged ("⏭️ Skipped")
 SRC = {"news": "news", "sec": "SEC", "gov": "US contract", "contract": "contract win", "outlook": "outlook",
-       "insider": "insider cluster"}
+       "insider": "insider cluster", "lotto": "🎰 strategic-review move"}
 CONF = {"high": "Expected UP", "medium": "Likely UP", "low": "Possibly UP"}
 
 

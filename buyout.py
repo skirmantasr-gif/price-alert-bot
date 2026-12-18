@@ -214,6 +214,10 @@ SIGNAL_MIN_CAP, SIGNAL_MAX_CAP = 20e6, 20e9   # floor was $100M: Nov 10-24 2026 
 SIGNAL_QUERIES = [
     '("explore strategic alternatives" OR "exploring strategic alternatives" OR "review of strategic alternatives" '
     'OR "strategic review" OR "explore a sale" OR "exploring a sale" OR "explore a potential sale") when:1d',
+    # JUNS 2026-12-18: "exploration of strategic options to maximize shareholder value" (Oct 6) was missed by the
+    # 'alternatives' wording; 10 weeks later a reverse merger + $80M placement sent it +186%
+    '("strategic options" OR "explore strategic options" OR "exploration of strategic options" OR '
+    '"maximize shareholder value" OR "strategic process") when:1d',
     '(rejects OR rejected OR rebuffs OR spurns) (takeover OR buyout OR "acquisition proposal" OR unsolicited OR bid '
     'OR "go-private") when:1d',
     '("unsolicited proposal" OR "non-binding proposal" OR "nonbinding proposal" OR "go-private proposal" OR '
@@ -237,13 +241,30 @@ OFFER_TYPES = {"unsolicited_offer", "offer_rejected"}
 OFFER_PRICE_RE = re.compile(r"\$\s?(\d{1,4}(?:\.\d{1,2})?)\s*(?:per|a|/)\s*(?:share|ads|adr)\b", re.I)
 DISCOUNT_RE = re.compile(r"\b\d{1,2}(?:\.\d)?\s?% discount\b|\bat a discount\b|\bbelow (the )?market( price)?\b|"
                          r"\bmandatory (tender |takeover |public )?(offer|bid)\b|\btechnical (tender )?offer\b", re.I)
+# 🎰 strategic-review watch (owner 2026-12-18 "build it", after JUNS): companies UNDER SIGNAL_MIN_CAP that announced a
+# strategic review are not posted as 📣 signals but kept on a watch list; one quiet 🎰 ping when such a stock trades
+# LOTTO_VOL_X x its normal volume or rises LOTTO_2D_PCT in 2 days (JUNS: +39% in 2 days on 4-8x volume the day before
+# a +186% reverse-merger day). Traded only in its own 🎰 practice portfolio, so we learn whether it pays.
+LOTTO_ON = os.environ.get("BUYOUT_LOTTO", "true").lower() == "true"
+LOTTO_KEEP_DAYS, LOTTO_MAX = 180, 80
+LOTTO_VOL_X, LOTTO_2D_PCT = 5.0, 0.30
+LOTTO_MIN_USD = 25_000        # a "5x volume" day must trade at least this many dollars (else 3 trades = 5x)
+LOTTO_SECONDS = 1800
+LOTTO_REPEAT_DAYS = 3
+LOTTO_SEED_DAYS = 120         # first run: look back this far for earlier strategic-review announcements
+LOTTO_SEED_QUERIES = [
+    f'("strategic alternatives" OR "strategic options" OR "strategic review" OR "strategic process" OR '
+    f'"maximize shareholder value") (biotech OR therapeutics OR pharmaceuticals OR Nasdaq) when:{LOTTO_SEED_DAYS}d',
+    f'("explore strategic alternatives" OR "exploring strategic alternatives" OR "exploration of strategic options" '
+    f'OR "review of strategic alternatives") when:{LOTTO_SEED_DAYS}d',
+]
 THIN_DOLLAR_VOL = 3e6      # average $ traded per day below this = thin; headlines can move it wildly
 RUMOUR_LABEL = "🗣️ Takeover rumour (anonymous sources — less reliable than an announcement)"
 SIGNAL_SYSTEM = (
     "You read news headlines. For each headline about a listed company that may be SOLD, give the TARGET company "
     "(never the buyer), its stock ticker if you know it (else empty) and the kind of signal:\n"
-    "strategic_review = the company itself announced it is exploring a sale / strategic alternatives / a strategic "
-    "review that may include a sale; offer_rejected = the company rejected a takeover or buyout offer; "
+    "strategic_review = the company itself announced it is exploring a sale / strategic alternatives / strategic "
+    "options / a strategic review or process that may include a sale, merger or reverse merger; offer_rejected = the company rejected a takeover or buyout offer; "
     "unsolicited_offer = a bidder publicly made an unsolicited or non-binding offer or proposal; activist_sale = an "
     "activist investor publicly urges a sale or strategic alternatives; control_change = a holder buys or sells a "
     "controlling / large stake, crosses an ownership threshold, or makes a legally required (mandatory) or below-market "
@@ -819,6 +840,7 @@ class BuyoutWatch:
         self.fail_notified = False
         self.sig_thread, self.sig_result, self.last_sig = None, None, float("-inf")
         self.last_fast, self.last_fast_sig = float("-inf"), float("-inf")
+        self.last_lotto = float("-inf")
         self.rumours = {}     # title -> head (Alpaca takeover headlines for the daily discovery)
 
     @staticmethod
@@ -921,10 +943,10 @@ class BuyoutWatch:
         return out
 
     # -------- 📣 public sale signals (background thread: Google + AI + Yahoo; state passed in as a copy)
-    def _signals_job(self, seen, google_too=True):
-        heads = [h for h in alpaca_heads(SIGNAL_MAX_AGE_H) if takeoverish(h["title"])]
-        cut = datetime.now(timezone.utc) - timedelta(hours=SIGNAL_MAX_AGE_H)
-        for q in (SIGNAL_QUERIES if google_too else []):
+    def _signals_job(self, seen, google_too=True, seed=False):
+        heads = [] if seed else [h for h in alpaca_heads(SIGNAL_MAX_AGE_H) if takeoverish(h["title"])]
+        cut = datetime.now(timezone.utc) - timedelta(hours=LOTTO_SEED_DAYS * 24 if seed else SIGNAL_MAX_AGE_H)
+        for q in (LOTTO_SEED_QUERIES if seed else SIGNAL_QUERIES if google_too else []):
             try:
                 heads += [h for h in google(q) if not JUNK.search(h["title"]) and (not h["date"] or h["date"] >= cut)]
             except Exception as e:
@@ -932,7 +954,8 @@ class BuyoutWatch:
                     log.warning("Sale signals search failed: %s", type(e).__name__)
             time.sleep(2)
         heads = [h for h in {h["title"]: h for h in heads}.values() if _hash("sig:" + h["title"].lower()) not in seen]
-        out = {"seen": [_hash("sig:" + h["title"].lower()) for h in heads], "hits": [], "n": len(heads)}
+        out = {"seen": [] if seed else [_hash("sig:" + h["title"].lower()) for h in heads], "hits": [], "n": len(heads),
+               "lotto": [], "seed": seed}
         if not heads or not impact.ai_enabled():
             return out
         import anthropic
@@ -959,7 +982,20 @@ class BuyoutWatch:
             except Exception:
                 r = None
             cap = r["mcap"] if r else None
-            if cap is not None and not SIGNAL_MIN_CAP <= cap <= SIGNAL_MAX_CAP:
+            if cap is None and x["type"] == "strategic_review":
+                try:
+                    import movers
+                    cap = movers.market_cap(hit[0])
+                except Exception:
+                    cap = None
+            if x["type"] == "strategic_review" and cap is not None and cap < SIGNAL_MIN_CAP:
+                if LOTTO_ON:   # 🎰 tiny company: watch list, not a 📣 post (and no 'already moved' / 'old story' skip)
+                    found.add(hit[0])
+                    out["lotto"].append({"t": hit[0], "name": hit[1][:60], "title": h["title"][:200],
+                                         "link": h["link"], "cap": cap,
+                                         "date": h["date"].strftime("%Y-%m-%d") if h["date"] else ""})
+                continue
+            if seed or (cap is not None and not SIGNAL_MIN_CAP <= cap <= SIGNAL_MAX_CAP):
                 continue
             fits = bool(r and r["score"] >= MIN_SCORE - 1)
             why_old = self._old_news(hit[0], hit[1], company, h)
@@ -1016,7 +1052,39 @@ class BuyoutWatch:
             return "old story"
         return ""
 
+    def _lotto_add(self, bo, items, quiet_add):
+        """Add 🎰 strategic-review stocks to the watch list; one quiet note each unless quiet_add."""
+        lw = bo.setdefault("lotto", {})
+        today = extras.local_now().strftime("%Y-%m-%d")
+        added = 0
+        for x in items:
+            if x["t"] in lw or x["t"] in SKIP:
+                continue
+            lw[x["t"]] = {"since": today, "name": x["name"], "title": x["title"], "link": x["link"],
+                          "cap": round(x["cap"]) if x.get("cap") else None, "news": x.get("date") or today}
+            added += 1
+            if not quiet_add:
+                self.send(f"🎰 <b>${x['t']}</b> added to the strategic-review watch (value ~{_m(x['cap'])})\n"
+                          f"{html.escape(x['title'])}\n"
+                          f"I'll ping only if it trades {LOTTO_VOL_X:.0f}× normal volume or rises "
+                          f"{LOTTO_2D_PCT * 100:.0f}%+ in 2 days.\n<i>Lottery ticket: most such tiny companies drift lower "
+                          f"or sell lots of new shares. Not advice.</i>", True)
+        cut = (datetime.now(timezone.utc) - timedelta(days=LOTTO_KEEP_DAYS)).strftime("%Y-%m-%d")
+        for k in [k for k, v in lw.items() if v["since"] < cut]:
+            del lw[k]
+        if len(lw) > LOTTO_MAX:
+            for k in sorted(lw, key=lambda k: lw[k]["since"])[:len(lw) - LOTTO_MAX]:
+                del lw[k]
+        return added
+
     def _finish_signals(self, bo, res, first, state=None):
+        if res.get("seed"):
+            n = self._lotto_add(bo, res.get("lotto") or [], quiet_add=True)
+            bo["lotto_seeded"] = extras.local_now().strftime("%Y-%m-%d")
+            log.info("Strategic-review watch: seeded with %d stocks (%d headlines)", n, res["n"])
+            return True
+        if res.get("lotto"):
+            self._lotto_add(bo, res["lotto"], quiet_add=first)
         seen = bo.setdefault("sigseen", {})
         today = extras.local_now().strftime("%Y-%m-%d")
         for k in res["seen"]:
@@ -1310,12 +1378,12 @@ class BuyoutWatch:
                 changed = True
         return changed
 
-    def _start_signals(self, bo, google_too):
+    def _start_signals(self, bo, google_too, seed=False):
         seen = set(bo.get("sigseen", {}))
 
         def run():
             try:
-                self.sig_result = self._signals_job(seen, google_too)
+                self.sig_result = self._signals_job(seen, google_too, seed)
             except Exception as e:
                 log.warning("Sale signals job failed: %s", type(e).__name__)
                 self.sig_result = None
@@ -1401,6 +1469,64 @@ class BuyoutWatch:
                                                 f'<a href="{html.escape(f["link"])}">Open filing</a>'})
         return out
 
+    @staticmethod
+    def lotto_trigger(bars, today_ny):
+        """(2-day change, volume multiple, today's $ volume) if today's daily bar trips the 🎰 rule, else None.
+        bars: daily (ts, close, volume), the last one = today (partial while the market is open)."""
+        from zoneinfo import ZoneInfo
+        if len(bars) < 12 or datetime.fromtimestamp(bars[-1][0], ZoneInfo("America/New_York")).strftime(
+                "%Y-%m-%d") != today_ny:
+            return None
+        _, px, vol = bars[-1]
+        med = statistics.median(v for _, _, v in bars[-21:-1]) or 1
+        two = px / bars[-3][1] - 1
+        vx = vol / med
+        if (vx >= LOTTO_VOL_X and vol * px >= LOTTO_MIN_USD) or two >= LOTTO_2D_PCT:
+            return two, vx, vol * px
+        return None
+
+    def _lotto_check(self, bo, state):
+        """🎰 every 30 min while US stocks trade: ping a strategic-review stock that suddenly moves."""
+        from zoneinfo import ZoneInfo
+        ny = datetime.now(ZoneInfo("America/New_York"))
+        if ny.weekday() >= 5 or not ((9, 45) <= (ny.hour, ny.minute) <= (16, 15)):
+            return False
+        today_ny = ny.strftime("%Y-%m-%d")
+        today = extras.local_now().strftime("%Y-%m-%d")
+        sent = False
+        for t, c in list(bo.get("lotto", {}).items()):
+            last = c.get("ping")
+            if last and (datetime.strptime(today, "%Y-%m-%d") - datetime.strptime(last, "%Y-%m-%d")).days < LOTTO_REPEAT_DAYS:
+                continue
+            try:
+                bars, meta = daily_chart(t)
+            except Exception:
+                continue
+            time.sleep(0.2)
+            hit = self.lotto_trigger(bars, today_ny)
+            if not hit:
+                continue
+            two, vx, usd = hit
+            px = bars[-1][1]
+            c["ping"] = today
+            rel = extras.related(t, hours=48)
+            self.send(f"🎰 <b>${t}</b> STRATEGIC-REVIEW WATCH: {two * 100:+.0f}% in 2 days · {vx:.1f}× normal volume\n"
+                      f"Price ${px:,.2f} · ~${_m(usd)} traded today"
+                      + (f" · value ~{_m(c['cap'])} when added" if c.get("cap") else "") + "\n"
+                      f"On the list since {c['since']}: {html.escape(c['title'][:160])}\n"
+                      + ("\n".join(rel) + "\n" if rel else
+                         "No news found — could be a leak before a deal (JUNS Dec 2026: +39% in 2 days, then +186% on a "
+                         "reverse merger) or plain noise.\n")
+                      + "<i>Lottery ticket: tiny company, thin trading, can halve in a day (JUNS −48% on Dec 8). "
+                        "Practice portfolio 🎰 only. Not advice.</i>", True)
+            sent = True
+            try:
+                import learn
+                learn.record(state, "lotto", t, "up", "low", "rules", f"🎰 {two * 100:+.0f}% 2d, {vx:.1f}x vol", px)
+            except Exception as e:
+                log.warning("Strategic-review watch record failed: %s", type(e).__name__)
+        return sent
+
     def _spike(self, t, c, bo):
         try:
             r = _json(f"https://query1.finance.yahoo.com/v8/finance/chart/{t}?interval=1m&range=1d")["chart"]["result"][0]
@@ -1469,7 +1595,9 @@ class BuyoutWatch:
                         bo["sig_init"] = True
                     except Exception as e:
                         log.warning("Sale signals report failed: %s", type(e).__name__)
-            if not self.sig_thread and time.monotonic() - self.last_sig >= SIGNAL_SECONDS:
+            if LOTTO_ON and not self.sig_thread and bo.get("sig_init") and not bo.get("lotto_seeded"):
+                self._start_signals(bo, google_too=True, seed=True)   # 🎰 one-time look back
+            elif not self.sig_thread and time.monotonic() - self.last_sig >= SIGNAL_SECONDS:
                 self.last_sig = time.monotonic()
                 self._start_signals(bo, google_too=True)
             elif (not self.sig_thread and bo.get("sig_init") and bo.get("alp_init")
@@ -1485,6 +1613,12 @@ class BuyoutWatch:
                 changed |= self._fast(bo)
             except Exception as e:
                 log.warning("Buyout fast check failed: %s", type(e).__name__)
+        if LOTTO_ON and bo.get("lotto") and time.monotonic() - self.last_lotto >= LOTTO_SECONDS:
+            self.last_lotto = time.monotonic()
+            try:
+                changed |= self._lotto_check(bo, state)
+            except Exception as e:
+                log.warning("Strategic-review watch check failed: %s", type(e).__name__)
         if bo.get("cands") and time.time() - self.last_live >= LIVE_SECONDS:
             self.last_live = time.time()
             try:

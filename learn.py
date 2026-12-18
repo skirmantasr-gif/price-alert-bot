@@ -48,7 +48,7 @@ except Exception:  # pragma: no cover
     NY = None
 
 SRC_NAMES = {"news": "News", "sec": "SEC filings", "gov": "US contracts", "outlook": "Hourly outlook",
-             "contract": "Contract-win channel", "salesignal": "📣 Sale signals", "insider": "👥 Insider clusters",
+             "contract": "Contract-win channel", "salesignal": "📣 Sale signals", "insider": "👥 Insider clusters", "lotto": "🎰 Strategic-review watch",
              "premarket": "🌅 Pre-market movers (move continues to the close?)"}
 
 
