@@ -177,7 +177,7 @@ def _nasdaq_cap(sym):
     """Yahoo's market value came back empty for every stock (2026-12-08) → Nasdaq's quote summary."""
     try:
         import movers
-        return movers.nasdaq_cap(sym)
+        return movers.nasdaq_cap(sym) or movers.sec_cap(sym)     # 2026-12-18: Nasdaq stopped answering too
     except Exception:
         return None
 

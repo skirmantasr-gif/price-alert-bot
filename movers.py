@@ -167,6 +167,8 @@ def market_cap(sym):
         yahoo = _CAPS[sym]
         if _CAPS[sym] is None:
             _CAPS[sym] = nasdaq_cap(sym)
+        if _CAPS[sym] is None:
+            _CAPS[sym] = sec_cap(sym)
         _fresh_cap(sym, yahoo, _CAPS[sym])
     return _CAPS[sym]
 
@@ -187,12 +189,69 @@ NASDAQ_SUMMARY = "https://api.nasdaq.com/api/quote/{}/summary?assetclass=stocks"
 def nasdaq_cap(sym):
     """Backup: Nasdaq's quote summary (owner 2026-12-08: Yahoo's trailingMarketCap came back EMPTY for every stock,
     so 💧 'big company → at most medium' never applied — ORCL showed Dilution risk HIGH). Handles ADRs (TSM right)."""
-    if "." in sym or "^" in sym:
+    global _NQ_FAILS, _NQ_OFF_UNTIL
+    if "." in sym or "^" in sym or time.time() < _NQ_OFF_UNTIL:
         return None
     try:
         d = json.loads(_get(NASDAQ_SUMMARY.format(urllib.parse.quote(sym)), timeout=15))
+        _NQ_FAILS = 0
         v = (((d.get("data") or {}).get("summaryData") or {}).get("MarketCap") or {}).get("value") or ""
         v = float(v.replace(",", "").replace("$", "")) if re.fullmatch(r"\$?[\d,]+(\.\d+)?", v.strip()) else 0
+        return v if v > 0 else None
+    except Exception:
+        # 2026-12-18: api.nasdaq.com stopped answering (timeouts) → don't wait 15 s per stock: pause it after
+        # NQ_MAX_FAILS failures in a row
+        _NQ_FAILS += 1
+        if _NQ_FAILS >= NQ_MAX_FAILS:
+            _NQ_FAILS, _NQ_OFF_UNTIL = 0, time.time() + NQ_PAUSE
+        return None
+
+
+_NQ_FAILS, _NQ_OFF_UNTIL = 0, 0.0
+NQ_MAX_FAILS, NQ_PAUSE = 3, 30 * 60
+
+SEC_SHARES_URL = "https://data.sec.gov/api/xbrl/companyconcept/CIK{:010d}/dei/EntityCommonStockSharesOutstanding.json"
+_SEC_SH = {}            # cik -> (time, shares or None)
+SEC_SH_TTL = 24 * 3600
+US_FORMS = ("10-K", "10-Q")
+
+
+def sec_shares_us(cik):
+    """Shares outstanding from the cover page of the latest 10-K / 10-Q. Foreign filers (20-F / 40-F, ADRs such
+    as TSM where shares x ADR price is far too high) give None. Cached a day."""
+    hit = _SEC_SH.get(cik)
+    if hit and time.time() - hit[0] < SEC_SH_TTL:
+        return hit[1]
+    import news
+    req = urllib.request.Request(SEC_SHARES_URL.format(int(cik)),
+                                 headers={"User-Agent": f"price-alert-bot {news.SEC_CONTACT}"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        d = json.loads(r.read())
+    rows = sorted((x.get("end", ""), x.get("filed", ""), x["val"]) for x in (d.get("units") or {}).get("shares", [])
+                  if str(x.get("form", "")).startswith(US_FORMS) and x.get("val"))
+    v = float(rows[-1][2]) if rows else None
+    _SEC_SH[cik] = (time.time(), v)
+    return v
+
+
+def sec_cap(sym):
+    """Third source (owner 2026-12-18 'proceed with 1'): Yahoo's market value empty since Dec 3 and Nasdaq stopped
+    answering Dec 17 → SEC shares outstanding (latest 10-K/10-Q) x Yahoo's last price. US filers only."""
+    if "." in sym or "^" in sym:
+        return None
+    try:
+        import news
+        if not news.SEC_CONTACT:
+            return None
+        cik = news.sec_cik(sym.upper())
+        if not cik:
+            return None
+        sh = sec_shares_us(cik)
+        if not sh:
+            return None
+        j = json.loads(_get(CHART_URL + urllib.parse.quote(sym) + "?range=1d&interval=1d", timeout=15))
+        px = float(j["chart"]["result"][0]["meta"]["regularMarketPrice"])
+        v = sh * px
         return v if v > 0 else None
     except Exception:
         return None
